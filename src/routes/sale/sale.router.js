@@ -16,6 +16,7 @@ import { getAllSalesController } from '../../controllers/sale/getAllSales.contro
 import { uploadSaleSelfieController } from '../../controllers/sale/uploadSaleSelfie.controller.js';
 import { reviewSaleController } from '../../controllers/sale/reviewSale.controller.js';
 import { createSaleReturnController } from '../../controllers/sale/createSaleReturn.controller.js';
+import { addSaleReturnRefundController } from '../../controllers/sale/addSaleReturnRefund.controller.js';
 import { getSaleReturnsController } from '../../controllers/sale/getSaleReturns.controller.js';
 import { createSaleExchangeController } from '../../controllers/sale/createSaleExchange.controller.js';
 import { getSaleExchangesController } from '../../controllers/sale/getSaleExchanges.controller.js';
@@ -125,6 +126,8 @@ router.patch('/:id/review', authMiddleware, onlySuperAdmin, reviewSaleController
 // never their own independent one.
 router.post('/:id/return', authMiddleware, requireSaleBranch, requirePermission('sale.return'), createSaleReturnController);
 router.get('/:id/returns', authMiddleware, requireSaleBranch, getSaleReturnsController);
+// Record one more refund payment (installment) on an existing return.
+router.post('/:id/returns/:returnId/refunds', authMiddleware, requireSaleBranch, requirePermission('sale.return'), addSaleReturnRefundController);
 
 // Sale Exchange - same reasoning as Return above (no onlyBranchRoles,
 // requirePermission('sale.exchange') lets SUPER_ADMIN through

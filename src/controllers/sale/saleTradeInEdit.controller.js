@@ -42,6 +42,8 @@ import Product from "../../models/Product.modal.js";
 import Customer from "../../models/Customer.modal.js";
 import SaleEditHistory from "../../models/SaleEditHistory.modal.js";
 import PurchaseEditHistory from "../../models/PurchaseEditHistory.modal.js";
+import SaleExchange from "../../models/SaleExchange.modal.js";
+import StockMovement from "../../models/StockMovement.model.js";
 import { applyCustomerDetails } from "../../services/customer/customerDetails.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 import { canAccessSaleBranch } from "../../services/sale/saleBranchAccess.js";
@@ -71,8 +73,36 @@ const identityLockReason = (serial, sale) => {
     return null;
 };
 
+// Ever sold: a unit that has left us in a sale even once - and possibly come
+// back (customer return, Replacement) and so be AVAILABLE again - keeps its
+// exchange value / product / serial locked. That sale, its return and its
+// P&L were all recorded at the value it had then; changing it now would
+// rewrite the original exchange sale's balance and make the next resale's
+// cost disagree with every earlier record. Three independent records, so a
+// unit is caught even where one of them is missing on older data:
+//   - a SALE stock movement for the serial
+//   - a sale line carrying it (any sale, any status)
+//   - a Replacement (SaleExchange) that handed it out as the new unit
+const EVER_SOLD_REASON = "Already sold once (later returned)";
+export const findEverSoldSerialIds = async (serialIds, session = null) => {
+    const ids = [...new Set((serialIds || []).filter(Boolean).map(String))];
+    if (ids.length === 0) return new Set();
+    const objectIds = ids.map((id) => new mongoose.Types.ObjectId(id));
+    const [movements, sales, exchanges] = await Promise.all([
+        StockMovement.find({ serialId: { $in: objectIds }, type: "SALE" }).select("serialId").session(session).lean(),
+        Sale.find({ "items.productSerialId": { $in: objectIds } }).select("items.productSerialId").session(session).lean(),
+        SaleExchange.find({ "newItem.productSerialId": { $in: objectIds } }).select("newItem.productSerialId").session(session).lean(),
+    ]);
+    const sold = new Set();
+    for (const m of movements) sold.add(String(m.serialId));
+    for (const sl of sales) for (const it of sl.items || []) if (it.productSerialId && ids.includes(String(it.productSerialId))) sold.add(String(it.productSerialId));
+    for (const x of exchanges) if (x.newItem?.productSerialId) sold.add(String(x.newItem.productSerialId));
+    return sold;
+};
+
+// Includes credit from customer returns (Sale.returnCreditApplied).
 const paymentStatusFor = (sale) =>
-    sale.pendingAmount <= 0 ? "PAID" : (sale.paidAmount > 0 || (sale.tradeInCreditApplied || 0) > 0 ? "PARTIAL" : "UNPAID");
+    sale.pendingAmount <= 0 ? "PAID" : (sale.paidAmount > 0 || (sale.tradeInCreditApplied || 0) > 0 || (sale.returnCreditApplied || 0) > 0 ? "PARTIAL" : "UNPAID");
 
 // ============================================================
 // GET /api/sale/:id/trade-in-edit - everything the edit screen needs.
@@ -118,6 +148,7 @@ export const getSaleTradeInEditController = async (req, res) => {
                 .select("productId serialNumber status currentBranchId purchasePrice sellingPrice description images notes mdm icloud")
                 .lean()).map((s) => [String(s._id), s])
         );
+        const everSold = await findEverSoldSerialIds(serialIds);
 
         const tradeIns = groups.map((g) => ({
             key: g.key,
@@ -147,7 +178,9 @@ export const getSaleTradeInEditController = async (req, res) => {
                         mdm: !!serial.mdm,
                         icloud: !!serial.icloud,
                     } : null,
-                    identityLockReason: it.isSerialized ? identityLockReason(serial, sale) : "Quantity items can't be edited here",
+                    identityLockReason: it.isSerialized
+                        ? identityLockReason(serial, sale) || (everSold.has(String(it.productSerialId)) ? EVER_SOLD_REASON : null)
+                        : "Quantity items can't be edited here",
                 };
             }),
         }));
@@ -271,7 +304,8 @@ export const updateSaleTradeInController = async (req, res) => {
                 const changingPrice = newPurchasePrice !== serial.purchasePrice || newSellingPrice !== serial.sellingPrice;
 
                 if (changingProduct || changingSerial || changingPrice) {
-                    const lock = identityLockReason(serial, sale);
+                    const lock = identityLockReason(serial, sale)
+                        || ((await findEverSoldSerialIds([serial._id], session)).has(String(serial._id)) ? EVER_SOLD_REASON : null);
                     if (lock) throw validationError(`${label}: ${lock} - its product, serial and price can no longer change. Photos, descriptions, MDM and iCloud can still be edited.`);
 
                     let newProduct = null;

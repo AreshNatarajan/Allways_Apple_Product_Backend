@@ -339,7 +339,14 @@ export const createTransferController = async (req, res) => {
       },
     });
   } catch (error) {
-    await session.abortTransaction();
+    // Roll back only a transaction that is still open. After a successful
+    // commit the data is already saved: aborting then would throw and hide
+    // the original error.
+    if (session.inTransaction()) {
+      await session.abortTransaction().catch((abortError) => {
+        console.error("Abort Transaction Error:", abortError);
+      });
+    }
     session.endSession();
     console.error("Create Transfer Error:", error);
     return errorResponse(res, error.message || "Failed to create transfer", 500);

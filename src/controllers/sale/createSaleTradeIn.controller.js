@@ -204,7 +204,14 @@ export const createSaleTradeInController = async (req, res) => {
 
         return successResponse(res, "Trade-in processed successfully", { saleTradeIn: populatedTradeIn }, 201);
     } catch (error) {
-        await session.abortTransaction();
+        // Roll back only a transaction that is still open. After a successful
+        // commit the data is already saved: aborting then would throw and hide
+        // the original error.
+        if (session.inTransaction()) {
+            await session.abortTransaction().catch((abortError) => {
+                console.error("Abort Transaction Error:", abortError);
+            });
+        }
         session.endSession();
         console.error("Create Sale Trade-In Error:", error);
         if (error.isValidation) {

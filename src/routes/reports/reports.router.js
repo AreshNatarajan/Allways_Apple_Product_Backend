@@ -6,6 +6,7 @@ import authMiddleware from "../../middleware/authMiddleware.js";
 import onlySuperAdmin from "../../middleware/onlySuperAdmin.js";
 
 import { getProfitLossController } from "../../controllers/reports/getProfitLoss.controller.js";
+import { getVendorDeviceProfitController } from "../../controllers/reports/getVendorDeviceProfit.controller.js";
 import { getInOutReportController } from "../../controllers/reports/getInOutReport.controller.js";
 import { getDailyStockReportController } from "../../controllers/reports/getDailyStockReport.controller.js";
 import { getDailySalesTextReportController } from "../../controllers/reports/getDailySalesTextReport.controller.js";
@@ -17,6 +18,8 @@ import { getDailySalesTextReportController } from "../../controllers/reports/get
 // In/Out stays open to any authenticated role - it's a stock movement
 // register, not a financial report.
 router.get("/profit-loss", authMiddleware, onlySuperAdmin, getProfitLossController);
+// Profit & Loss > Vendor-wise Profit Analysis - same access as the P&L report.
+router.get("/vendor-device-profit", authMiddleware, onlySuperAdmin, getVendorDeviceProfitController);
 router.get("/in-out", authMiddleware, getInOutReportController);
 router.get("/daily-stock", authMiddleware, getDailyStockReportController);
 router.get("/daily-sales-text", authMiddleware, getDailySalesTextReportController);

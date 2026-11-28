@@ -1,5 +1,9 @@
 import mongoose from "mongoose";
 
+// NAMING: users see this as "Replacement" (same bill). The model/collection
+// name SaleExchange stays (production data). Not the trade-in, not
+// SaleShowroomExchange. Glossary: DEV/CLAUDE.md > "Naming glossary".
+//
 // A customer swaps an already-sold serialized unit for a different
 // available one, phase 1: serialized only, exactly one old item for one
 // new item. Deliberately a separate top-level collection, never an

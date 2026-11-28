@@ -98,7 +98,14 @@ export const processTradeIn = async ({ tradeInItems, branchId, saleNumber, custo
         purchasePrice: Number(it.purchasePrice) || 0,
         sellingPrice: Number(it.sellingPrice) || 0,
         gstApplicable: !!it.gstApplicable,
-        purchaseGstPercent: Number(it.purchaseGstPercent) || 0,
+        // NO INPUT TAX CREDIT on a trade-in: the customer gives us no GST
+        // invoice, so no purchase GST was paid. Always 0, whatever the
+        // client sends - otherwise reselling a non-serialized trade-in item
+        // would claim input GST that was never paid (P&L Purchase Cost too
+        // high, GST Tax too low). GST on the resale itself is the Global
+        // Settings standard rate (createSale.controller.js), as for all
+        // non-serialized stock.
+        purchaseGstPercent: 0,
         description: it.description,
         notes: it.notes,
         images: it.images,

@@ -237,6 +237,32 @@ const purchaseReturnSchema = new mongoose.Schema(
       default: [],
     },
 
+    // REFUND settlement split (null on returns created before it existed):
+    //   pendingOffset  - part of returnAmount that cancelled what we still
+    //                    owed the vendor on this purchase (no cash moves)
+    //   cashRefundable - the rest = what the vendor actually pays back;
+    //                    refundAmount can never exceed it.
+    // pendingOffset + cashRefundable = returnAmount.
+    pendingOffset: {
+      type: Number,
+      default: null,
+    },
+    cashRefundable: {
+      type: Number,
+      default: null,
+    },
+
+    // Vendor paid back LESS than cashRefundable (handling charge, price
+    // drop...) and staff confirmed it at return time: the difference is a
+    // real loss - we paid for goods that are gone and won't get it back.
+    // Shown in the P&L as "Vendor Return Loss" (services/reports/
+    // plVendorReturnLoss.js), dated by the return. 0 = fully refunded.
+    refundShortfall: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
     // EOD (End of Day) audit-only review status - identical shape and
     // meaning to Purchase.processStatus/SaleReturn.processStatus. There
     // is no separate review action for a Return - reviewPurchase.

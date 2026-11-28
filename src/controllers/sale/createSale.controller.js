@@ -1,4 +1,5 @@
 // controllers/sale/createSale.controller.js
+import { itcPercentForBatchStock } from "../../services/sale/tradeInItc.js";
 import { effectiveSerialCost } from "../../services/inventory/serialCostBasis.js";
 import { normalizeCardCharge, validateCardCharge, sumConvenienceFee } from "../../services/sale/cardCharges.js";
 import mongoose from "mongoose";
@@ -26,6 +27,16 @@ import {
 } from "../../utils/responseHandler.js";
 
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+
+// Business rule: a product is never sold below its purchase price. The
+// actual price per unit (selling price - discount, before GST) must be at
+// least the unit's cost (a Replacement unit: its Current Value).
+const fmtAmount = (n) => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+// The cost figure itself is not put in the message - staff see it.
+// eslint-disable-next-line no-unused-vars
+const belowCostMessage = (label, actualPerUnit, costPerUnit) =>
+    `${label}: the price after discount (${fmtAmount(actualPerUnit)}) is below the purchase price. A product cannot be sold below its purchase price - reduce the discount.`;
+const isBelowCost = (actualPerUnit, costPerUnit) => Math.round(Number(actualPerUnit) * 100) < Math.round(Number(costPerUnit) * 100);
 
 export const createSaleController = async (req, res) => {
     const session = await mongoose.startSession();
@@ -213,6 +224,11 @@ export const createSaleController = async (req, res) => {
         // retroactively alter this sale's historical record.
         const gstConfig = await getOrCreateGstConfig({ session });
 
+        // One physical unit can appear only once per sale. Tracked by the
+        // DB serial _id (not the client-sent serialNumber text) so the same
+        // unit can never be billed twice in one request.
+        const seenSerialIds = new Set();
+
         for (const item of items) {
             // ============================================================
             // 4a. VALIDATE PRODUCT
@@ -308,6 +324,12 @@ export const createSaleController = async (req, res) => {
                     return rollback(`Serial ${item.serialNumber} is not available at this branch`);
                 }
 
+                const serialKey = String(serialRecord._id);
+                if (seenSerialIds.has(serialKey)) {
+                    return rollback(`Duplicate serial number in this sale: ${serialRecord.serialNumber}`);
+                }
+                seenSerialIds.add(serialKey);
+
                 // ✅ Authoritative historical cost + purchase-time GST
                 // toggle, straight from this exact physical unit's own
                 // record - never re-derived by searching the parent
@@ -337,6 +359,9 @@ export const createSaleController = async (req, res) => {
                 if (taxableAmount < 0) {
                     return rollback(`Discount cannot exceed subtotal for ${product.name}`);
                 }
+                if (isBelowCost(taxableAmount, purchasePrice)) {
+                    return rollback(belowCostMessage(`${product.name} (${item.serialNumber})`, taxableAmount, purchasePrice));
+                }
 
                 // ✅ GST on margin (second-hand goods) - this is output
                 // tax owed BY THE DEALER to the government on their
@@ -352,7 +377,7 @@ export const createSaleController = async (req, res) => {
                 if (gstApplicable && gstPercent > 0) {
                     profit = sellingPrice - purchasePrice - discount;
                     if (profit > 0) {
-                        gstAmount = (profit * gstPercent) / 100;
+                        gstAmount = round2((profit * gstPercent) / 100);
                         profitAfterGst = profit - gstAmount;
                     } else {
                         gstAmount = 0;
@@ -364,7 +389,7 @@ export const createSaleController = async (req, res) => {
                     profitAfterGst = profit;
                 }
 
-                finalAmount = taxableAmount;
+                finalAmount = round2(taxableAmount);
 
                 // ✅ Store serial for update + StockMovement
                 soldSerials.push({
@@ -504,7 +529,9 @@ export const createSaleController = async (req, res) => {
                 // here, once, at sale time, so P&L never has to guess it
                 // later from the wrong (output) rate - see
                 // getProfitLoss.controller.js's GST-payable math.
-                const linePurchaseGstPercent = batchStock.purchaseGstPercent || 0;
+                // ITC from the vendor's GST bill - 0 for customer-exchange
+                // stock (services/sale/tradeInItc.js).
+                const linePurchaseGstPercent = await itcPercentForBatchStock(batchStock, session);
                 const linePurchaseGstAmount = linePurchaseGstPercent > 0
                     ? (purchasePrice * quantity * linePurchaseGstPercent) / 100
                     : 0;
@@ -524,19 +551,22 @@ export const createSaleController = async (req, res) => {
                 }
 
                 // ✅ Calculate financials for non-serialized product
-                subtotal = sellingPrice * quantity;
+                subtotal = round2(sellingPrice * quantity);
                 taxableAmount = subtotal - discount;
 
                 if (taxableAmount < 0) {
                     return rollback(`Discount cannot exceed subtotal for ${product.name}`);
                 }
+                if (quantity > 0 && isBelowCost(taxableAmount / quantity, purchasePrice)) {
+                    return rollback(belowCostMessage(`${product.name} (Batch ${batchData.batchNumber || ""})`, taxableAmount / quantity, purchasePrice));
+                }
 
                 // ✅ GST on taxable amount (normal additive GST)
-                gstAmount = gstPercent > 0 ? (taxableAmount * gstPercent) / 100 : 0;
+                gstAmount = gstPercent > 0 ? round2((taxableAmount * gstPercent) / 100) : 0;
 
-                finalAmount = taxableAmount + gstAmount;
-                profit = (sellingPrice - purchasePrice) * quantity - discount;
-                profitAfterGst = profit - gstAmount;
+                finalAmount = round2(taxableAmount + gstAmount);
+                profit = round2((sellingPrice - purchasePrice) * quantity - discount);
+                profitAfterGst = round2(profit - gstAmount);
 
                 // ✅ Track inventory for update
                 const inventory = await Inventory.findOne({
@@ -594,6 +624,16 @@ export const createSaleController = async (req, res) => {
             calculatedTotalAmount += finalAmount;
         }
 
+        // Currency totals to 2 decimals (same as Sale Edit), so every
+        // stored total and the payment check below use exact paise values.
+        calculatedSubtotalAmount = round2(calculatedSubtotalAmount);
+        calculatedTotalDiscount = round2(calculatedTotalDiscount);
+        calculatedTotalGstAmount = round2(calculatedTotalGstAmount);
+        calculatedTotalPurchaseGstAmount = round2(calculatedTotalPurchaseGstAmount);
+        calculatedTotalProfit = round2(calculatedTotalProfit);
+        calculatedTotalProfitAfterGst = round2(calculatedTotalProfitAfterGst);
+        calculatedTotalAmount = round2(calculatedTotalAmount);
+
         // ============================================================
         // 4.5 TYPE 2 EXCHANGE (TRADE-IN) - optional, dynamic (any number
         // of items). totalExchangeValue is Σ purchasePrice (serialized)
@@ -643,7 +683,7 @@ export const createSaleController = async (req, res) => {
         // 5. PAYMENT LOGIC
         // ============================================================
 
-        const paidAmount = validatedPaymentDetails.reduce((sum, p) => sum + p.amount, 0);
+        const paidAmount = round2(validatedPaymentDetails.reduce((sum, p) => sum + p.amount, 0));
 
         // payableAmount is the gross total minus any trade-in deduction
         // - every downstream payment check/derivation in this section
@@ -652,14 +692,14 @@ export const createSaleController = async (req, res) => {
         // gross totalAmount below completely untouched.
         const payableAmount = tradeInEnabled
             ? round2(calculatedTotalAmount - totalExchangeValue)
-            : calculatedTotalAmount;
+            : round2(calculatedTotalAmount);
 
         if (paidAmount > payableAmount) {
             const sym = gstConfig.currency?.symbol || "₹";
             return rollback(`Paid amount (${sym}${paidAmount}) exceeds payable amount (${sym}${payableAmount})`);
         }
 
-        const pendingAmount = payableAmount - paidAmount;
+        const pendingAmount = round2(payableAmount - paidAmount);
         let paymentStatus = "UNPAID";
 
         if (paidAmount === payableAmount && payableAmount > 0) {
@@ -893,7 +933,14 @@ export const createSaleController = async (req, res) => {
         return successResponse(res, message, responseData, 201);
 
     } catch (error) {
-        await session.abortTransaction();
+        // Roll back only a transaction that is still open. After a successful
+        // commit the data is already saved: aborting then would throw and hide
+        // the original error.
+        if (session.inTransaction()) {
+            await session.abortTransaction().catch((abortError) => {
+                console.error("Abort Transaction Error:", abortError);
+            });
+        }
         session.endSession();
 
         console.error("Create Sale Error:", error);

@@ -55,6 +55,15 @@ const gstConfigSchema = new mongoose.Schema(
       nonSerializedLowStockThreshold: { type: Number, default: 5, min: 0 },
     },
 
+    // Customer Sale Return policy. A return made more than
+    // returnPeriodDays (IST calendar days) after the sale may have a
+    // Return Deduction applied - only if staff choose to. Read when a
+    // return is created; each SaleReturn keeps its own snapshot of the
+    // period that applied, so changing this never alters past returns.
+    salesReturn: {
+      returnPeriodDays: { type: Number, default: 15, min: 0, max: 365 },
+    },
+
     // Invoice header color for NEW invoice generation only (see
     // services/purchase/generatePurchaseInvoicePdf.js) - historical
     // invoices already stored in S3 are frozen PDFs and are never

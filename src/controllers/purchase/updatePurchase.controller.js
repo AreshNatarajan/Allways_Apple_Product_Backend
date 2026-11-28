@@ -552,8 +552,14 @@ export const updatePurchaseController = async (req, res) => {
         // own frozen totalAmount (never a client-supplied total).
         // ============================================================
         if (paymentDetails !== undefined) {
-            const totalAmount = purchase.totalAmount;
-            const finalPaymentStatus = paymentStatus || purchase.paymentStatus;
+            // What is still payable on the bill: the total minus what
+            // purchase returns already cancelled (createPurchaseReturn) -
+            // goods sent back before they were paid for are never owed.
+            const totalAmount = Math.round(((purchase.totalAmount || 0) - (purchase.returnCreditApplied || 0)) * 100) / 100;
+            let finalPaymentStatus = paymentStatus || purchase.paymentStatus;
+            // Nothing payable any more (a return cancelled all of it) ->
+            // settled, whatever status was sent.
+            if (totalAmount <= 0.01) finalPaymentStatus = "PAID";
             let finalPaidAmount = 0;
             let finalPendingAmount = 0;
 
@@ -583,7 +589,7 @@ export const updatePurchaseController = async (req, res) => {
                     const sum = cleanedPayments.reduce((s, p) => s + p.amount, 0);
                     if (Math.abs(sum - totalAmount) > 0.01) {
                         throw buildValidationError(
-                            `Sum of payment details (${sum}) does not match the purchase total (${totalAmount}) for a PAID purchase`
+                            `Sum of payment details (${sum}) does not match the amount payable on this purchase (${totalAmount}) for a PAID purchase`
                         );
                     }
                 }
@@ -774,12 +780,12 @@ export const updatePurchaseController = async (req, res) => {
         // touched here, only the derived status/pending figures.
         // ============================================================
         if (paymentDetails === undefined && purchase.totalAmount !== originalTotalAmount) {
-            const totalAmount = purchase.totalAmount;
+            const totalAmount = Math.round(((purchase.totalAmount || 0) - (purchase.returnCreditApplied || 0)) * 100) / 100;
             const currentPaid = purchase.paidAmount || 0;
             let reconciledStatus;
             let reconciledPending;
 
-            if (currentPaid <= 0) {
+            if (currentPaid <= 0 && totalAmount > 0.01) {
                 reconciledStatus = "PENDING";
                 reconciledPending = totalAmount;
             } else if (currentPaid >= totalAmount - 0.01) {

@@ -1,5 +1,10 @@
 import mongoose from "mongoose";
 
+// NAMING: users see this as "Replacement" (new bill). The model/collection
+// name SaleShowroomExchange stays (production data); in code it is also
+// "showroom exchange" / exchangeKind SHOWROOM_UNIT. Glossary: DEV/CLAUDE.md
+// > "Naming glossary".
+//
 // Showroom Re-Exchange (Type 2 trade-in): a customer brings back a unit
 // WE previously sold and takes another product in a NEW sale. One
 // immutable-by-convention history record per surrendered serial.
