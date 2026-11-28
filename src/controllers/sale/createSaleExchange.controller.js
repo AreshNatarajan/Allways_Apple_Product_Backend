@@ -1,4 +1,12 @@
 // controllers/sale/createSaleExchange.controller.js
+//
+// NAMING (read first): users see this flow as "Replacement" (same bill).
+// In code it is SaleExchange / "exchange" / "swap" - those names stay
+// because the collection (saleexchanges), API path (/sale/:id/exchange),
+// and permission key (sale.exchange) are already in production data.
+// It is NOT the trade-in ("Exchange" for users: CUSTOMER_EXCHANGE,
+// tradeIn*) and NOT the new-bill Replacement (SaleShowroomExchange).
+// Glossary: DEV/CLAUDE.md > "Naming glossary".
 import { effectiveSerialCost } from "../../services/inventory/serialCostBasis.js";
 import mongoose from "mongoose";
 import Sale from "../../models/Sale.modal.js";
@@ -95,7 +103,7 @@ export const createSaleExchangeController = async (req, res) => {
             throw buildForbiddenError();
         }
         if (sale.status !== "COMPLETED") {
-            throw buildValidationError(`Cannot process an exchange against a sale with status "${sale.status}"`);
+            throw buildValidationError(`Cannot process a replacement against a sale with status "${sale.status}"`);
         }
 
         // ============================================================
@@ -119,7 +127,7 @@ export const createSaleExchangeController = async (req, res) => {
             status: "SOLD",
         }).session(session);
         if (!oldSerial) {
-            throw buildValidationError(`Serial ${oldLine.serialNumber} has already been returned or exchanged elsewhere and can't be exchanged again.`);
+            throw buildValidationError(`Serial ${oldLine.serialNumber} has already been returned or replaced elsewhere and can't be replaced again.`);
         }
 
         // ============================================================
@@ -371,14 +379,21 @@ export const createSaleExchangeController = async (req, res) => {
 
         const populatedExchange = await SaleExchange.findById(exchangeDoc._id).populate("createdBy", "name email");
 
-        return successResponse(res, "Exchange processed successfully", { saleExchange: populatedExchange }, 201);
+        return successResponse(res, "Replacement processed successfully", { saleExchange: populatedExchange }, 201);
     } catch (error) {
-        await session.abortTransaction();
+        // Roll back only a transaction that is still open. After a successful
+        // commit the data is already saved: aborting then would throw and hide
+        // the original error.
+        if (session.inTransaction()) {
+            await session.abortTransaction().catch((abortError) => {
+                console.error("Abort Transaction Error:", abortError);
+            });
+        }
         session.endSession();
         console.error("Create Sale Exchange Error:", error);
         if (error.isValidation) {
             return errorResponse(res, error.message, error.statusCode || 400);
         }
-        return errorResponse(res, error.message || "Failed to process exchange", 500);
+        return errorResponse(res, error.message || "Failed to process replacement", 500);
     }
 };

@@ -169,6 +169,14 @@ const refundDetailSchema = new mongoose.Schema(
     // Who actually handled this specific refund - stamped server-side
     // from the authenticated user, never client-trusted, matching
     // Sale.paymentDetails[].handledBy exactly.
+    // Client-generated id of the request that recorded this payment, so
+    // a resubmitted request (double-click, network retry) is recognised
+    // and never recorded twice. null on refunds saved before it existed.
+    clientRequestId: {
+      type: String,
+      default: null,
+      trim: true,
+    },
     handledBy: {
       userId: {
         type: mongoose.Schema.Types.ObjectId,
@@ -242,6 +250,40 @@ const saleReturnSchema = new mongoose.Schema(
       type: [refundDetailSchema],
       default: [],
     },
+
+    // ----------------------------------------------------------
+    // RETURN SETTLEMENT (see services/sale/saleReturnSettlement.js).
+    // Set on every return created after this was added; null on older
+    // returns, which stay exactly as they were: their refundAmount was
+    // both the amount owed and the amount paid.
+    //   refundAmount (above) is ALWAYS the total actually paid back -
+    //   the sum of refundDetails, growing with each installment.
+    // ----------------------------------------------------------
+    // Original Return Value: Σ items[].lineRefundAmount.
+    returnValue: { type: Number, default: null, min: 0 },
+    // Whole IST calendar days from the sale date to this return.
+    daysSinceSale: { type: Number, default: null, min: 0 },
+    // Return period (Global Settings) that applied to this return.
+    returnPeriodDays: { type: Number, default: null, min: 0 },
+    // NOT_ELIGIBLE  within the return period - no deduction possible
+    // FULL_REFUND   past the period, staff chose No (deduction 0)
+    // DEDUCTION     past the period, staff chose Yes
+    deductionChoice: { type: String, enum: ["NOT_ELIGIBLE", "FULL_REFUND", "DEDUCTION", null], default: null },
+    // Kept back from the customer's refund - never a refund payment.
+    returnDeduction: { type: Number, default: 0, min: 0 },
+    // returnValue - returnDeduction: what the customer is owed back.
+    refundableAmount: { type: Number, default: null, min: 0 },
+    // Part of refundableAmount that only cancels what the customer still
+    // owed on the (unpaid / part-paid) sale - never paid out as cash.
+    saleBalanceOffset: { type: Number, default: 0, min: 0 },
+    // refundableAmount - saleBalanceOffset: payable in cash/UPI/..., in
+    // one payment or in installments.
+    cashRefundable: { type: Number, default: null, min: 0 },
+    // cashRefundable - refundAmount: refund still owed to the customer.
+    refundPayable: { type: Number, default: null, min: 0 },
+    // PENDING / PARTIAL / REFUNDED, or NONE_DUE when nothing is payable in
+    // cash. null on older returns.
+    refundStatus: { type: String, enum: ["PENDING", "PARTIAL", "REFUNDED", "NONE_DUE", null], default: null },
 
     // EOD (End of Day) audit-only review status - identical shape and
     // meaning to Sale.processStatus. There is no separate review action

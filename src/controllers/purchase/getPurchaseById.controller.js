@@ -62,7 +62,7 @@ export const getPurchaseByIdController = async (req, res) => {
         const serials = await ProductSerial.find({
             purchaseId: purchase._id,
         })
-            .select("productId serialNumber purchasePrice sellingPrice gstApplicable status currentBranchId assignedBranchId createdAt receivedAt soldAt transferredAt description notes mdm icloud images")
+            .select("productId serialNumber purchasePrice currentCostBasis sellingPrice gstApplicable status currentBranchId assignedBranchId createdAt receivedAt soldAt transferredAt description notes mdm icloud images")
             .populate("currentBranchId", "name code")
             .populate("assignedBranchId", "name code")
             .lean();
@@ -236,6 +236,9 @@ export const getPurchaseByIdController = async (req, res) => {
                     serialNumber: matchedSerial.serialNumber,
                     modelNumber: product.modelNumber || "",
                     purchasePrice: matchedSerial.purchasePrice,
+                    // Current Value when the unit came back in a Replacement
+                    // (null otherwise) - its cost basis for a vendor return.
+                    currentCostBasis: matchedSerial.currentCostBasis ?? null,
                     sellingPrice: matchedSerial.sellingPrice,
                     gstApplicable: matchedSerial.gstApplicable,
                     status: matchedSerial.status,

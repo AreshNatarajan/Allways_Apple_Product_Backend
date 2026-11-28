@@ -265,6 +265,17 @@ const purchaseSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    // Part of the bill cancelled by purchase returns (REFUND settlement)
+    // while it was still unpaid - goods went back before we paid for them,
+    // so that part is no longer owed to the vendor. pendingAmount is
+    // already reduced by it; the amount still payable on the bill is
+    // totalAmount - returnCreditApplied (see createPurchaseReturn /
+    // updatePurchase). paidAmount stays what was really paid.
+    returnCreditApplied: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     paymentDetails: {
       type: [paymentDetailSchema],
       default: [],

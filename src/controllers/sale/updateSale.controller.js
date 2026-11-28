@@ -11,6 +11,7 @@ import Customer from "../../models/Customer.modal.js";
 import Purchase from "../../models/Purchase.modal.js";
 import SaleEditHistory from "../../models/SaleEditHistory.modal.js";
 import SaleReturn from "../../models/SaleReturn.modal.js";
+import { itcPercentForBatchStock } from "../../services/sale/tradeInItc.js";
 import { recordStockMovement } from "../../services/purchase/recordStockMovement.js";
 import { getOrCreateGstConfig } from "../../services/gstConfig/getOrCreateGstConfig.js";
 import { canAccessSaleBranch, OTHER_BRANCH_SALE_MESSAGE } from "../../services/sale/saleBranchAccess.js";
@@ -34,6 +35,25 @@ const deriveUnitDiscount = (referencePrice, actualPriceRaw, label) => {
         throw buildValidationError(`Selling price cannot exceed the original price for ${label}`);
     }
     return Math.max(0, round2(referencePrice - actual));
+};
+
+// GST % an EXISTING sale line was sold at, so correcting a line that keeps
+// the same unit/batch never re-prices it at today's Global Settings rate
+// (Margin Scheme % for serialized, Standard % for non-serialized).
+// Sale Create always stores the rate it used on the line (items[].gstPercent;
+// 0 for a non-GST serialized unit). The stored value is trusted unless it
+// contradicts the line itself (0 % with a GST amount on it - a record from
+// before the rate was stored): then it is recovered from that line's own
+// GST amount and taxable base (serialized: margin profit; non-serialized:
+// subtotal - discount). Returns null when it cannot be told reliably - the
+// caller then falls back to the current rate (the previous behaviour).
+const savedLineGstPercent = (line, isSerialized) => {
+    const stored = Number(line?.gstPercent);
+    const gst = Number(line?.gstAmount) || 0;
+    if (Number.isFinite(stored) && stored >= 0 && !(stored === 0 && gst > 0)) return stored;
+    const base = isSerialized ? Number(line?.profit) : (Number(line?.subtotal) || 0) - (Number(line?.discount) || 0);
+    if (gst > 0 && base > 0) return round2((gst / base) * 100);
+    return null;
 };
 
 const buildValidationError = (message) => {
@@ -96,6 +116,16 @@ const describeComplimentary = (c) => {
 // movement, same as createSale.controller.js, since those are
 // genuinely first-time consumptions under this Sale in the common case.
 // ============================================================
+
+// Business rule: a product is never sold below its purchase price. The
+// actual price per unit (selling price - discount, before GST) must be at
+// least the unit's cost (a Replacement unit: its Current Value).
+const fmtAmount = (n) => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+// The cost figure itself is not put in the message - staff see it.
+// eslint-disable-next-line no-unused-vars
+const belowCostMessage = (label, actualPerUnit, costPerUnit) =>
+    `${label}: the price after discount (${fmtAmount(actualPerUnit)}) is below the purchase price. A product cannot be sold below its purchase price - reduce the discount.`;
+const isBelowCost = (actualPerUnit, costPerUnit) => Math.round(Number(actualPerUnit) * 100) < Math.round(Number(costPerUnit) * 100);
 
 export const updateSaleController = async (req, res) => {
     const session = await mongoose.startSession();
@@ -339,8 +369,14 @@ export const updateSaleController = async (req, res) => {
             }
 
             const purchasePrice = effectiveSerialCost(targetSerial);
-            const gstApplicable = targetSerial.gstApplicable || false;
-            const gstPercent = gstApplicable ? (gstConfig.marginSchemeRate || 0) : 0;
+            // Same unit kept: its original GST applicability and the Margin
+            // Scheme % it was sold at. A swapped-in unit: its own setting and
+            // today's rate (it is effectively a new sale of that unit).
+            const gstApplicable = swapping
+                ? (targetSerial.gstApplicable || false)
+                : (line.gstApplicable === true || (Number(line.gstAmount) || 0) > 0);
+            const savedSerialGstPercent = swapping ? null : savedLineGstPercent(line, true);
+            const gstPercent = gstApplicable ? (savedSerialGstPercent ?? (gstConfig.marginSchemeRate || 0)) : 0;
             const hsnCode = targetSerial.hsnCode || targetProduct?.hsnCode || line.hsnCode || "";
 
             // Reference (original) price: the line's stored selling price, or the
@@ -359,6 +395,11 @@ export const updateSaleController = async (req, res) => {
             const subtotal = newSellingPrice;
             const taxableAmount = subtotal - newDiscount;
             if (taxableAmount < 0) throw buildValidationError(`Discount cannot exceed subtotal for ${targetSerial.serialNumber}`);
+            // Only when the price or the unit changes - an untouched older
+            // line is never blocked by this rule.
+            if ((priceChanged || swapping) && isBelowCost(taxableAmount, purchasePrice)) {
+                throw buildValidationError(belowCostMessage(`${line.productName} (${targetSerial.serialNumber})`, taxableAmount, purchasePrice));
+            }
 
             let gstAmount = 0, profit = 0, profitAfterGst = 0;
             if (gstApplicable && gstPercent > 0) {
@@ -529,8 +570,12 @@ export const updateSaleController = async (req, res) => {
             }
 
             const purchasePrice = targetBatchStock.purchasePrice || 0;
-            const gstPercent = gstConfig.standardRate || 0;
-            const linePurchaseGstPercent = targetBatchStock.purchaseGstPercent || 0;
+            // Same batch kept: the Standard % this line was sold at. A swapped
+            // batch/product: today's Standard %.
+            const savedBatchGstPercent = swapping ? null : savedLineGstPercent(line, false);
+            const gstPercent = savedBatchGstPercent ?? (gstConfig.standardRate || 0);
+            // ITC from the vendor's GST bill - 0 for customer-exchange stock.
+            const linePurchaseGstPercent = await itcPercentForBatchStock(targetBatchStock, session);
             const linePurchaseGstAmount = linePurchaseGstPercent > 0 ? round2((purchasePrice * newQuantity * linePurchaseGstPercent) / 100) : 0;
             const hsnCode = targetProduct?.hsnCode || line.hsnCode || "";
 
@@ -544,9 +589,14 @@ export const updateSaleController = async (req, res) => {
                 newDiscount = round2(deriveUnitDiscount(newSellingPrice, finalPriceRaw, line.productName) * newQuantity);
             }
 
-            const subtotal = newSellingPrice * newQuantity;
+            const subtotal = round2(newSellingPrice * newQuantity);
             const taxableAmount = subtotal - newDiscount;
             if (taxableAmount < 0) throw buildValidationError(`Discount cannot exceed subtotal for ${line.productName}`);
+            // Only when the price or the batch changes (see serialized above).
+            const batchPriceTouched = swapping || (finalPriceRaw !== undefined && finalPriceRaw !== null && finalPriceRaw !== "");
+            if (batchPriceTouched && newQuantity > 0 && isBelowCost(taxableAmount / newQuantity, purchasePrice)) {
+                throw buildValidationError(belowCostMessage(`${line.productName} (Batch ${targetBatchStock.batchNumber || line.batchNumber || ""})`, taxableAmount / newQuantity, purchasePrice));
+            }
             const gstAmount = gstPercent > 0 ? round2((taxableAmount * gstPercent) / 100) : 0;
             const finalAmount = round2(taxableAmount + gstAmount);
             const profit = round2((newSellingPrice - purchasePrice) * newQuantity - newDiscount);
@@ -641,6 +691,9 @@ export const updateSaleController = async (req, res) => {
             const subtotal = sellingPrice;
             const taxableAmount = subtotal - discount;
             if (taxableAmount < 0) throw buildValidationError(`Discount cannot exceed subtotal for ${product.name}`);
+            if (isBelowCost(taxableAmount, purchasePrice)) {
+                throw buildValidationError(belowCostMessage(`${product.name} (${serial.serialNumber})`, taxableAmount, purchasePrice));
+            }
 
             let gstAmount = 0, profit = 0, profitAfterGst = 0;
             if (gstApplicable && gstPercent > 0) {
@@ -746,12 +799,16 @@ export const updateSaleController = async (req, res) => {
 
             const purchasePrice = batchStock.purchasePrice || 0;
             const gstPercent = gstConfig.standardRate || 0;
-            const linePurchaseGstPercent = batchStock.purchaseGstPercent || 0;
+            // ITC from the vendor's GST bill - 0 for customer-exchange stock.
+            const linePurchaseGstPercent = await itcPercentForBatchStock(batchStock, session);
             const linePurchaseGstAmount = linePurchaseGstPercent > 0 ? round2((purchasePrice * quantity * linePurchaseGstPercent) / 100) : 0;
 
-            const subtotal = sellingPrice * quantity;
+            const subtotal = round2(sellingPrice * quantity);
             const taxableAmount = subtotal - discount;
             if (taxableAmount < 0) throw buildValidationError(`Discount cannot exceed subtotal for ${product.name}`);
+            if (isBelowCost(taxableAmount / quantity, purchasePrice)) {
+                throw buildValidationError(belowCostMessage(`${product.name} (Batch ${batchStock.batchNumber || ""})`, taxableAmount / quantity, purchasePrice));
+            }
             const gstAmount = gstPercent > 0 ? round2((taxableAmount * gstPercent) / 100) : 0;
             const finalAmount = round2(taxableAmount + gstAmount);
             const profit = round2((sellingPrice - purchasePrice) * quantity - discount);
@@ -891,10 +948,13 @@ export const updateSaleController = async (req, res) => {
         // createSaleTradeIn.controller.js). Both must survive an edit.
         const saleTradeInValue = sale.tradeInEnabled ? round2(sale.tradeInTotalValue || 0) : 0;
         const tradeInCredit = round2(sale.tradeInCreditApplied || 0);
+        // Balance already cleared by customer returns (createSaleReturn
+        // .controller.js) - must survive an edit, same as tradeInCredit.
+        const returnCredit = round2(sale.returnCreditApplied || 0);
         if (saleTradeInValue > totalAmount) {
             throw buildValidationError(`Sale total (${totalAmount}) can't be less than the trade-in value (${saleTradeInValue})`);
         }
-        const payableAmount = round2(totalAmount - saleTradeInValue - tradeInCredit);
+        const payableAmount = round2(totalAmount - saleTradeInValue - tradeInCredit - returnCredit);
         if (payableAmount < 0) {
             throw buildValidationError(`Sale total (${totalAmount}) can't be less than the trade-in value already applied (${round2(saleTradeInValue + tradeInCredit)})`);
         }
@@ -907,8 +967,8 @@ export const updateSaleController = async (req, res) => {
         }
         const pendingAmount = round2(payableAmount - paidAmount);
         let paymentStatus = "UNPAID";
-        if (pendingAmount <= 0 && totalAmount > 0 && (paidAmount > 0 || saleTradeInValue > 0 || tradeInCredit > 0)) paymentStatus = "PAID";
-        else if (paidAmount > 0 || tradeInCredit > 0) paymentStatus = "PARTIAL";
+        if (pendingAmount <= 0 && totalAmount > 0 && (paidAmount > 0 || saleTradeInValue > 0 || tradeInCredit > 0 || returnCredit > 0)) paymentStatus = "PAID";
+        else if (paidAmount > 0 || tradeInCredit > 0 || returnCredit > 0) paymentStatus = "PARTIAL";
 
         // Per-row comparison, not just the derived status/total summary -
         // that alone missed a real edit whenever total paid didn't change

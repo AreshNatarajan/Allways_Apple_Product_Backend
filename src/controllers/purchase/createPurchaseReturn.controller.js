@@ -7,6 +7,7 @@ import ProductSerial from "../../models/ProductSerial.modal.js";
 import BatchStock from "../../models/BatchStock.model.js";
 import Branch from "../../models/Branch.modal.js";
 import { recordStockMovement } from "../../services/purchase/recordStockMovement.js";
+import { effectiveSerialCost } from "../../services/inventory/serialCostBasis.js";
 import { getOrCreateGstConfig } from "../../services/gstConfig/getOrCreateGstConfig.js";
 import { generateDocumentNumber } from "../../services/documentNumber.service.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
@@ -70,8 +71,11 @@ export const createPurchaseReturnController = async (req, res) => {
         if (!["REFUND", "VENDOR_CREDIT"].includes(settlementType)) {
             throw buildValidationError("Settlement type must be REFUND or VENDOR_CREDIT");
         }
-        if (settlementType === "REFUND" && (!Array.isArray(refundDetails) || refundDetails.length === 0)) {
-            throw buildValidationError("At least one refund entry is required");
+        // REFUND entries are checked after the return value is known: when
+        // the whole value only cancels what is still pending on the bill,
+        // the vendor pays nothing back and no entry is needed.
+        if (refundDetails !== undefined && !Array.isArray(refundDetails)) {
+            throw buildValidationError("Refund details must be a list");
         }
         // Vendor credit means no money moves now - refuse any refund entry
         // rather than silently dropping it, so a payment can never be
@@ -90,6 +94,12 @@ export const createPurchaseReturnController = async (req, res) => {
         }
         if (purchase.status !== "COMPLETED") {
             throw buildValidationError(`Cannot process a return against a purchase with status "${purchase.status}"`);
+        }
+        // A trade-in (customer exchange) purchase has no real vendor to send
+        // goods back to or receive a refund from - its stock is handled from
+        // the sale's trade-in. Same rule as updatePurchase.controller.js.
+        if (purchase.source === "CUSTOMER_EXCHANGE") {
+            throw buildValidationError("A trade-in (customer exchange) purchase can't be returned to a vendor - manage it from the sale's trade-in");
         }
 
         // Vendor credit is only for an immediate purchase-and-return with
@@ -113,7 +123,7 @@ export const createPurchaseReturnController = async (req, res) => {
         // required and > 0, method restricted to the same enum,
         // handledBy always stamped from the authenticated user, never
         // client-trusted.
-        const validatedRefundDetails = settlementType === "VENDOR_CREDIT" ? [] : refundDetails.map((r) => {
+        const validatedRefundDetails = settlementType === "VENDOR_CREDIT" ? [] : (refundDetails || []).map((r) => {
             const amount = Number(r.amount);
             if (!amount || amount <= 0) {
                 throw buildValidationError("Each refund entry needs an amount greater than 0");
@@ -171,7 +181,13 @@ export const createPurchaseReturnController = async (req, res) => {
                     throw buildValidationError(`Serial ${serial.serialNumber} is not currently at the selected branch and cannot be returned from here.`);
                 }
 
-                const unitPrice = serial.purchasePrice || 0;
+                // What the unit is worth in stock now: its purchase price, or
+                // the Current Value when it came back in a Replacement (same
+                // cost basis a sale would use - services/inventory/
+                // serialCostBasis.js). The vendor refund and any loss are
+                // measured against this, never the original price of a unit
+                // that was already sold once.
+                const unitPrice = effectiveSerialCost(serial);
                 returnItems.push({
                     productId: serial.productId,
                     productName: requested.productName || "",
@@ -222,6 +238,50 @@ export const createPurchaseReturnController = async (req, res) => {
 
         const returnAmount = round2(returnItems.reduce((sum, i) => sum + i.lineReturnAmount, 0));
 
+        // ============================================================
+        // SETTLEMENT (REFUND) - goods going back first cancel whatever we
+        // still owe the vendor on this bill; only the rest comes back as
+        // cash. e.g. bill 20,000, paid 10,000, pending 10,000, return the
+        // item: 10,000 cancels the pending, vendor refunds the 10,000 we
+        // paid -> pending 0, purchase closed. Vendor credit already on
+        // this purchase (read-time netting, services/purchase/
+        // vendorCredit.js) is taken off first so it is never counted twice.
+        // ============================================================
+        let pendingOffset = 0;
+        let cashRefundable = 0;
+        let refundShortfall = 0;
+        if (settlementType === "REFUND") {
+            const [creditRow] = await PurchaseReturn.aggregate([
+                { $match: { purchaseId: purchase._id, isDeleted: false, settlementType: "VENDOR_CREDIT" } },
+                { $group: { _id: null, total: { $sum: "$returnAmount" } } },
+            ]).session(session);
+            const openPending = round2(Math.max(0, (Number(purchase.pendingAmount) || 0) - (creditRow?.total || 0)));
+            pendingOffset = round2(Math.min(returnAmount, openPending));
+            cashRefundable = round2(returnAmount - pendingOffset);
+
+            if (cashRefundable > 0 && validatedRefundDetails.length === 0) {
+                throw buildValidationError(`At least one refund entry is required - the vendor pays back ${cashRefundable}`);
+            }
+            if (cashRefundable <= 0 && validatedRefundDetails.length > 0) {
+                throw buildValidationError("Nothing is refundable on this return - its whole value only cancels what is still pending to the vendor, so no refund entry is needed");
+            }
+            if (refundAmount > cashRefundable + 0.01) {
+                throw buildValidationError(`Refund can't be more than ${cashRefundable} - the most the vendor can refund for these goods${pendingOffset > 0 ? ` (${pendingOffset} of the ${returnAmount} return value only cancels what is still pending)` : ""}`);
+            }
+            // Vendor paid back less than what we paid for these goods: the
+            // difference is a loss. Recorded only when staff confirm it, so a
+            // typo in the refund amount never silently becomes a loss.
+            if (cashRefundable > 0) {
+                const shortfall = round2(cashRefundable - refundAmount);
+                if (shortfall >= 0.01) {
+                    if (req.body.acceptShortfall !== true) {
+                        throw buildValidationError(`The vendor is refunding ${shortfall} less than what was paid for these goods (${cashRefundable}). Confirm to record the ${shortfall} difference as a loss in Profit & Loss.`);
+                    }
+                    refundShortfall = shortfall;
+                }
+            }
+        }
+
         const gstConfigForNumber = await getOrCreateGstConfig({ session });
         const purchaseReturnNumber = await generateDocumentNumber(
             "purchaseReturn",
@@ -245,6 +305,9 @@ export const createPurchaseReturnController = async (req, res) => {
                     settlementType,
                     refundAmount,
                     refundDetails: validatedRefundDetails,
+                    pendingOffset: settlementType === "REFUND" ? pendingOffset : null,
+                    cashRefundable: settlementType === "REFUND" ? cashRefundable : null,
+                    refundShortfall,
                     // Unconditional, regardless of creator role - matches
                     // updatePurchase.controller.js's own "no one's own
                     // record is auto-approved" rule exactly (a SUPER_ADMIN
@@ -271,6 +334,15 @@ export const createPurchaseReturnController = async (req, res) => {
         purchase.processStatus = "PENDING_REVIEW";
         purchase.reviewedBy = null;
         purchase.reviewedAt = null;
+        if (pendingOffset > 0) {
+            const newPending = round2(Math.max(0, (Number(purchase.pendingAmount) || 0) - pendingOffset));
+            purchase.pendingAmount = newPending;
+            purchase.returnCreditApplied = round2((Number(purchase.returnCreditApplied) || 0) + pendingOffset);
+            // Nothing left owed -> settled; otherwise partly / not yet paid.
+            purchase.paymentStatus = newPending <= 0.01
+                ? "PAID"
+                : ((Number(purchase.paidAmount) || 0) > 0 ? "PARTIAL" : "PENDING");
+        }
         await purchase.save({ session });
 
         // =====================
@@ -340,7 +412,14 @@ export const createPurchaseReturnController = async (req, res) => {
 
         return successResponse(res, "Return processed successfully", { purchaseReturn: populatedReturn }, 201);
     } catch (error) {
-        await session.abortTransaction();
+        // Roll back only a transaction that is still open. After a successful
+        // commit the data is already saved: aborting then would throw and hide
+        // the original error.
+        if (session.inTransaction()) {
+            await session.abortTransaction().catch((abortError) => {
+                console.error("Abort Transaction Error:", abortError);
+            });
+        }
         session.endSession();
         console.error("Create Purchase Return Error:", error);
         if (error.isValidation) {

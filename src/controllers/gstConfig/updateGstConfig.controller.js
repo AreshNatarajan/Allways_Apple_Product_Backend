@@ -36,6 +36,7 @@ export const updateGstConfigController = async (req, res) => {
             documentPrefixes,
             inventory,
             invoice,
+            salesReturn,
         } = req.body;
 
         if (marginSchemeRate !== undefined && (Number(marginSchemeRate) < 0 || Number(marginSchemeRate) > 100)) {
@@ -84,6 +85,16 @@ export const updateGstConfigController = async (req, res) => {
             }
         }
 
+        let resolvedReturnPeriodDays;
+        if (salesReturn !== undefined) {
+            const raw = salesReturn?.returnPeriodDays;
+            const num = Number(raw);
+            if (raw === undefined || raw === null || raw === "" || !Number.isInteger(num) || num < 0 || num > 365) {
+                return errorResponse(res, "Return period must be a whole number of days between 0 and 365", 400);
+            }
+            resolvedReturnPeriodDays = num;
+        }
+
         let resolvedHeaderColor;
         if (invoice !== undefined) {
             resolvedHeaderColor = (invoice.headerColor || "").trim().toUpperCase();
@@ -102,6 +113,10 @@ export const updateGstConfigController = async (req, res) => {
         if (resolvedCurrency) config.currency = { code: resolvedCurrency.code, symbol: resolvedCurrency.symbol };
         if (resolvedPrefixes) config.documentPrefixes = resolvedPrefixes;
         if (resolvedInventory) config.inventory = resolvedInventory;
+        if (resolvedReturnPeriodDays !== undefined) {
+            if (!config.salesReturn) config.salesReturn = {};
+            config.salesReturn.returnPeriodDays = resolvedReturnPeriodDays;
+        }
         // Only ever touches headerColor - signatureImage/signatureImageKey
         // are set exclusively via the dedicated upload-signature endpoint
         // (see uploadGstInvoiceSignature.controller.js), same separation

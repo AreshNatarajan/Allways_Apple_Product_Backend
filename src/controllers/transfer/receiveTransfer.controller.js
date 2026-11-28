@@ -216,6 +216,9 @@ export const receiveTransferController = async (req, res) => {
             sellingPrice: sourceBatchStock.sellingPrice,
             gstApplicable: sourceBatchStock.gstApplicable,
             purchaseGstPercent: sourceBatchStock.purchaseGstPercent,
+            // Keep where this stock came from (vendor purchase / customer
+            // exchange) - it decides input tax credit on sale.
+            source: sourceBatchStock.source || "VENDOR_PURCHASE",
             status: "ACTIVE",
           });
           await destBatchStock.save({ session });
@@ -302,7 +305,14 @@ export const receiveTransferController = async (req, res) => {
 
     return successResponse(res, "Transfer received successfully", { transfer: populatedTransfer });
   } catch (error) {
-    await session.abortTransaction();
+    // Roll back only a transaction that is still open. After a successful
+    // commit the data is already saved: aborting then would throw and hide
+    // the original error.
+    if (session.inTransaction()) {
+      await session.abortTransaction().catch((abortError) => {
+        console.error("Abort Transaction Error:", abortError);
+      });
+    }
     session.endSession();
     console.error("Receive Transfer Error:", error);
     if (error.code === 11000) {

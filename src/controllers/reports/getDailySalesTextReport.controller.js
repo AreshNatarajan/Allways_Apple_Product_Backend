@@ -116,13 +116,15 @@ export const getDailySalesTextReportController = async (req, res) => {
       )
       .lean();
 
-    // Returns are used ONLY to detect fully-returned sales.
+    // Returns are used ONLY to detect fully-returned sales. Every
+    // non-deleted return counts, REJECTED included: a return puts the stock
+    // back when it is created and rejecting it at review does not undo
+    // that (same rule as createSaleReturn / the P&L).
     const returnsBySale = new Map();
     if (sales.length > 0) {
       const returns = await SaleReturn.find({
         saleId: { $in: sales.map((s) => s._id) },
         isDeleted: false,
-        processStatus: { $ne: "REJECTED" },
       })
         .select("saleId items.productId items.isSerialized items.productSerialId items.batchId items.quantity")
         .lean();

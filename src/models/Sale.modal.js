@@ -564,6 +564,19 @@ const salesSchema = new mongoose.Schema(
       min: 0,
     },
 
+    // Running total credited off pendingAmount by customer returns on an
+    // unpaid / part-paid sale (SaleReturn.saleBalanceOffset - see
+    // createSaleReturn.controller.js). Same pattern as
+    // tradeInCreditApplied: pendingAmount itself is decremented, this
+    // keeps the audit trail. A sale whose balance was cleared this way is
+    // shown as "Settled by return" (display only; paymentStatus stays in
+    // its PAID / PARTIAL / UNPAID enum).
+    returnCreditApplied: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
     // ----------------------------------------------------------
     // TYPE 2 EXCHANGE (TRADE-IN) - customer gives us one or more old
     // products (never ones of ours, no prior history here) as part-
@@ -752,9 +765,12 @@ const salesSchema = new mongoose.Schema(
     // generation itself.
     // ----------------------------------------------------------
 
+    // No default: a stored null IS indexed by the unique+sparse index
+    // below (sparse only skips a MISSING field), so every token-less sale
+    // would collide with the first one ("Duplicate sale number" on a fresh
+    // database). Left absent until setSaleInvoiceFile generates a token.
     customerAccessToken: {
       type: String,
-      default: null,
     },
 
     // Short code for the "Copy Message" invoice link (<base>/i/<code>,
