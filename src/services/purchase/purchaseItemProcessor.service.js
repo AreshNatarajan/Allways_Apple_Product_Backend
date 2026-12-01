@@ -73,9 +73,16 @@ export const calculateNonSerializedTotals = (item) => {
 
 // Duplicate detection spans the whole request via the caller's
 // seenSerialNumbers Set (never just one item), and also checks the DB
-// for a serial that already exists anywhere (any other purchase, or
-// earlier in this same purchase's history for the append case).
-export const validateSingleSerial = async (serialNumber, seenSerialNumbers, session) => {
+// for the serial's CURRENT record (any other purchase, or earlier in
+// this same purchase's history for the append case).
+//
+// Repurchase: if the current record was RETURNED_TO_VENDOR, the same
+// physical unit may be bought again. The new purchase gets its own new
+// record and the earlier one is superseded (kept as history) - returned
+// here as supersedeSerialId and applied by commitItemInventory inside the
+// same transaction. Every other status (AVAILABLE, SOLD, ASSIGNED,
+// RESERVED, IN_TRANSIT, DAMAGED, MISSING, IN_SERVICE) is still rejected.
+export const resolveSerialForPurchase = async (serialNumber, seenSerialNumbers, session) => {
     const normalized = serialNumber.trim().toUpperCase();
 
     if (seenSerialNumbers.has(normalized)) {
@@ -83,17 +90,26 @@ export const validateSingleSerial = async (serialNumber, seenSerialNumbers, sess
     }
     seenSerialNumbers.add(normalized);
 
-    const existing = await ProductSerial.findOne({
+    const current = await ProductSerial.find({
         serialNumber: normalized,
         isDeleted: false,
-    }).session(session);
+        isCurrentRecord: { $ne: false },
+    })
+        .select("_id status")
+        .session(session);
 
-    if (existing) {
-        throw new Error(`Serial number already exists: ${normalized}`);
+    if (current.length === 0) {
+        return { serialNumber: normalized, supersedeSerialId: null };
     }
-
-    return normalized;
+    if (current.length === 1 && current[0].status === "RETURNED_TO_VENDOR") {
+        return { serialNumber: normalized, supersedeSerialId: current[0]._id };
+    }
+    throw new Error(`Serial number already exists: ${normalized}`);
 };
+
+// Kept for existing callers - returns only the normalized serial number.
+export const validateSingleSerial = async (serialNumber, seenSerialNumbers, session) =>
+    (await resolveSerialForPurchase(serialNumber, seenSerialNumbers, session)).serialNumber;
 
 export const applyRoundOff = (calculatedTotalAmount, roundOff) => {
     if (!roundOff) return { totalAmount: calculatedTotalAmount, roundOffAmount: 0 };
@@ -203,8 +219,9 @@ export const prepareItems = async ({
             }
 
             let serialNumber;
+            let supersedeSerialId = null;
             try {
-                serialNumber = await validateSingleSerial(serialNumberRaw, seenSerialNumbers, session);
+                ({ serialNumber, supersedeSerialId } = await resolveSerialForPurchase(serialNumberRaw, seenSerialNumbers, session));
             } catch (err) {
                 return { error: err.message };
             }
@@ -238,6 +255,7 @@ export const prepareItems = async ({
             serialRecordsToCreate.push({
                 productId: product._id,
                 serialNumber,
+                supersedeSerialId,
                 destinationBranchId,
                 isDirectReceive,
                 purchasePrice,
@@ -551,6 +569,28 @@ export const commitItemInventory = async ({
 
     // ---- ProductSerial records (both flows) ----
     if (serialRecordsToCreate.length > 0) {
+        // Repurchase of a vendor-returned unit: its earlier record stops
+        // being the current one before the new record is inserted. The
+        // update is conditional and runs in the caller's transaction - if
+        // that record changed since validation, nothing is saved.
+        const supersededAt = new Date();
+        for (const serialData of serialRecordsToCreate) {
+            if (!serialData.supersedeSerialId) continue;
+            const result = await ProductSerial.updateOne(
+                {
+                    _id: serialData.supersedeSerialId,
+                    status: "RETURNED_TO_VENDOR",
+                    isDeleted: false,
+                    isCurrentRecord: { $ne: false },
+                },
+                { $set: { isCurrentRecord: false, supersededAt, supersededByPurchaseId: purchase._id } },
+                { session }
+            );
+            if (result.modifiedCount !== 1) {
+                throw new Error(`Serial number ${serialData.serialNumber} changed while this purchase was being saved - refresh and try again`);
+            }
+        }
+
         const createdSerialRecords = serialRecordsToCreate.map((serialData) => ({
             doc: new ProductSerial({
                 productId: serialData.productId,

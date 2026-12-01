@@ -167,6 +167,7 @@ export const bulkReceiveController = async (req, res) => {
             const serialRecord = await ProductSerial.findOne({
                 serialNumber: item.serialNumber.trim().toUpperCase(),
                 isDeleted: false,
+                isCurrentRecord: { $ne: false }, // current record only - never vendor-returned history
             }).session(session);
 
             if (!serialRecord) {

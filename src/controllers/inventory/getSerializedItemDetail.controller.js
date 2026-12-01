@@ -38,6 +38,7 @@ export const getSerializedItemDetailController = async (req, res) => {
         const item = await ProductSerial.findOne({
             serialNumber: serialNumber.trim().toUpperCase(),
             isDeleted: false,
+            isCurrentRecord: { $ne: false }, // current record only - never vendor-returned history
         })
             .populate("productId", "name category productCode hsnCode modelNumber")
             .populate({

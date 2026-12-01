@@ -28,6 +28,7 @@ export const updateMaxDiscountController = async (req, res) => {
         const item = await ProductSerial.findOne({
             serialNumber: serialNumber.trim().toUpperCase(),
             isDeleted: false,
+            isCurrentRecord: { $ne: false }, // current record only - never vendor-returned history
         });
 
         if (!item) {

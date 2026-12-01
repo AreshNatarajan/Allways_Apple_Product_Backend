@@ -25,6 +25,7 @@ export const lookupServiceableUnitBySerialController = async (req, res) => {
     const serial = await ProductSerial.findOne({
       serialNumber: serialNumber.trim().toUpperCase(),
       isDeleted: false,
+      isCurrentRecord: { $ne: false }, // current record only - never vendor-returned history
     })
       .populate("productId", "name category modelNumber isSerialized")
       .lean();

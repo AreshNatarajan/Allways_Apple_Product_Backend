@@ -25,7 +25,9 @@ import { purchaseBelongsToBranch } from "../../services/purchase/transferredInPu
 // point would desync the item from stock that's already elsewhere.
 // ASSIGNED (CENTRAL, not yet received) and AVAILABLE (sitting in
 // stock, untouched) are the only states a correction is allowed from.
-const SERIAL_LOCKED_STATUSES = ["SOLD", "IN_TRANSIT", "RESERVED", "DAMAGED", "MISSING"];
+// RETURNED_TO_VENDOR: a vendor-returned unit (and every record superseded by a
+// repurchase) is history - its serial, product and price can no longer change.
+const SERIAL_LOCKED_STATUSES = ["SOLD", "IN_TRANSIT", "RESERVED", "DAMAGED", "MISSING", "RETURNED_TO_VENDOR"];
 
 // ============================================================
 // Purchase Edit. Vendor/date/reference/notes/payment/invoice are
@@ -380,6 +382,7 @@ export const updatePurchaseController = async (req, res) => {
                     _id: { $ne: serial._id },
                     serialNumber: newSerialNumber,
                     isDeleted: false,
+                    isCurrentRecord: { $ne: false },
                 }).session(session);
                 if (dupe) throw buildValidationError(`Serial number already exists: ${newSerialNumber}`);
             }

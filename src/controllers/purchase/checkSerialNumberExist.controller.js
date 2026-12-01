@@ -25,10 +25,25 @@ export const checkSerialNumberController = async (req, res) => {
         // }
 
         // Check if serial number exists for this product and branch
+        // Same rule as the purchase itself (validateSingleSerial): only the
+        // serial's current record counts, and a unit that was returned to
+        // the vendor can be purchased again.
+        const normalizedSerial = String(serialNumber).trim().toUpperCase();
         const existingSerial = await ProductSerial.findOne({
-            serialNumber: serialNumber,
-            
+            serialNumber: normalizedSerial,
+            isDeleted: false,
+            isCurrentRecord: { $ne: false },
         });
+
+        if (existingSerial && existingSerial.status === "RETURNED_TO_VENDOR") {
+            return successResponse(res, "Serial number was returned to the vendor and can be purchased again", {
+                exists: false,
+                serialNumber: serialNumber,
+                productId: productId,
+                previousStatus: existingSerial.status,
+                message: "This unit was returned to the vendor earlier - it can be purchased again"
+            });
+        }
 
         if (existingSerial) {
             return successResponse(res, "Serial number already exists", {
