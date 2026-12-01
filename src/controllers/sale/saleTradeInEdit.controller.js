@@ -318,7 +318,7 @@ export const updateSaleTradeInController = async (req, res) => {
                         if (!newProduct.hsnCode?.trim()) throw validationError(`${newProduct.name} has no HSN/SAC code on the product master`);
                     }
                     if (changingSerial) {
-                        const dupe = await ProductSerial.findOne({ _id: { $ne: serial._id }, serialNumber: newSerialNumber, isDeleted: false }).session(session);
+                        const dupe = await ProductSerial.findOne({ _id: { $ne: serial._id }, serialNumber: newSerialNumber, isDeleted: false, isCurrentRecord: { $ne: false } }).session(session);
                         if (dupe) throw validationError(`Serial number already exists: ${newSerialNumber}`);
                     }
                     if (newPurchasePrice <= 0) throw validationError(`${label}: exchange value must be greater than 0`);

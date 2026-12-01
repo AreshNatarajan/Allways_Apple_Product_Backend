@@ -310,6 +310,31 @@ const productSerialSchema = new mongoose.Schema(
       ref: "PurchaseReturn",
       default: null,
     },
+
+    // ============================================================
+    // SERIAL REPURCHASE - the same physical unit bought again after it
+    // was RETURNED_TO_VENDOR. Every purchase keeps its own record (so the
+    // earlier purchase / purchase-return history is never rewritten);
+    // only ONE record per serial is the current one. When a repurchase
+    // happens, the earlier record is marked isCurrentRecord: false with
+    // supersededAt / supersededByPurchaseId, inside the purchase's own
+    // transaction (purchaseItemProcessor.service.js). Records created
+    // before this field existed have no value and count as current
+    // (queries use { isCurrentRecord: { $ne: false } }).
+    // ============================================================
+    isCurrentRecord: {
+      type: Boolean,
+      default: true,
+    },
+    supersededAt: {
+      type: Date,
+      default: null,
+    },
+    supersededByPurchaseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Purchase",
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -319,18 +344,23 @@ const productSerialSchema = new mongoose.Schema(
 // ============================================================
 // INDEXES
 // ============================================================
-// A physical serial number must be globally unique, not just unique
-// within one purchase - two different purchases legitimately
-// referencing the same real-world hardware serial is a data-entry
-// error the database should reject, not silently allow. Partial on
-// isDeleted:false so a soft-deleted record's serial doesn't
-// permanently block reuse (matches this project's established
-// soft-delete convention).
+// A physical serial number can have only ONE current record. Earlier
+// records of the same unit (vendor-returned, then purchased again) are
+// kept as history with isCurrentRecord: false and are not part of this
+// index. Partial on isDeleted:false as before, so a soft-deleted record's
+// serial doesn't permanently block reuse.
+//
+// MIGRATION: this replaces the old index "serialNumber_1" (partial on
+// isDeleted:false only). Records created before isCurrentRecord existed
+// must be backfilled with isCurrentRecord: true, and the old index must
+// be dropped by hand - until it is dropped, a repurchase is still
+// rejected by the database. See the migration notes for this change.
 productSerialSchema.index(
   { serialNumber: 1 },
   {
+    name: "serialNumber_current_unique",
     unique: true,
-    partialFilterExpression: { isDeleted: false },
+    partialFilterExpression: { isDeleted: false, isCurrentRecord: true },
   }
 );
 

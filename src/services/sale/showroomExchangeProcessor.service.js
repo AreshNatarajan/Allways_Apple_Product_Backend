@@ -57,7 +57,7 @@ export const resolveShowroomUnit = async ({ serialNumber, session = null }) => {
     const sn = normSerial(serialNumber);
     if (!sn) return { error: "Serial number is required" };
 
-    const q = ProductSerial.findOne({ serialNumber: sn, isDeleted: false });
+    const q = ProductSerial.findOne({ serialNumber: sn, isDeleted: false, isCurrentRecord: { $ne: false } });
     if (session) q.session(session);
     const serial = await q;
     if (!serial) return { error: `Serial ${sn} was not found in the system` };

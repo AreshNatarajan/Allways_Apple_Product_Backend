@@ -375,13 +375,14 @@ export const getAllPurchasesController = async (req, res) => {
         }
         const [serials, products] = await Promise.all([
           serialNumbers.length > 0
-            ? ProductSerial.find({ serialNumber: { $in: serialNumbers } }).select("serialNumber description").lean()
+            ? ProductSerial.find({ serialNumber: { $in: serialNumbers } }).select("serialNumber description purchaseId").lean()
             : [],
           productIds.length > 0
             ? Product.find({ _id: { $in: productIds } }).select("description modelNumber").lean()
             : [],
         ]);
-        serialPreviewBySerialNumber = new Map(serials.map((s) => [s.serialNumber, s]));
+        // Keyed by purchase + serial: a repurchased unit has one record per purchase.
+        serialPreviewBySerialNumber = new Map(serials.map((s) => [`${s.purchaseId}|${s.serialNumber}`, s]));
         productDescriptionById = new Map(products.map((pr) => [pr._id.toString(), pr.description || ""]));
         productModelNumberById = new Map(products.map((pr) => [pr._id.toString(), pr.modelNumber || ""]));
       }
@@ -410,7 +411,7 @@ export const getAllPurchasesController = async (req, res) => {
           case "description": {
             if (isSerializedItem(fi)) {
               const sn = fi.serialNumbers?.[0]?.serialNumber;
-              return (sn && serialPreviewBySerialNumber.get(sn)?.description?.main) || "";
+              return (sn && serialPreviewBySerialNumber.get(`${p._id}|${sn}`)?.description?.main) || "";
             }
             return productDescriptionById.get(String(fi.productId)) || "";
           }
@@ -473,10 +474,11 @@ export const getAllPurchasesController = async (req, res) => {
     }
     const firstItemSerials = firstItemSerialNumbers.length > 0
       ? await ProductSerial.find({ serialNumber: { $in: firstItemSerialNumbers } })
-          .select("serialNumber description")
+          .select("serialNumber description purchaseId")
           .lean()
       : [];
-    const serialPreviewByNumber = new Map(firstItemSerials.map((s) => [s.serialNumber, s]));
+    // Keyed by purchase + serial: a repurchased unit has one record per purchase.
+    const serialPreviewByNumber = new Map(firstItemSerials.map((s) => [`${s.purchaseId}|${s.serialNumber}`, s]));
 
     // ============================================================
     // 3. RECEIVE-STATE LOOKUP - bounded to the CENTRAL purchases
@@ -565,7 +567,7 @@ export const getAllPurchasesController = async (req, res) => {
       if (firstItem) {
         if (isSerializedItem(firstItem)) {
           const sn = firstItem.serialNumbers?.[0]?.serialNumber;
-          const preview = sn ? serialPreviewByNumber.get(sn) : null;
+          const preview = sn ? serialPreviewByNumber.get(`${purchase._id}|${sn}`) : null;
           modelNumber = firstItem.productId?.modelNumber || "-";
           serialNumber = sn || "-";
           smallDescription = preview?.description?.main || "";

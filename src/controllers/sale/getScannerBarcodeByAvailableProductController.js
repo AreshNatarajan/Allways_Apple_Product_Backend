@@ -88,6 +88,7 @@ export const getScannerBarcodeByAvailableProductController = async (req, res) =>
         // error message alone.
         const serialMatch = await ProductSerial.findOne({
             serialNumber: trimmedBarcode,
+            isCurrentRecord: { $ne: false }, // current record only - never vendor-returned history
         })
             .populate(
                 "productId",

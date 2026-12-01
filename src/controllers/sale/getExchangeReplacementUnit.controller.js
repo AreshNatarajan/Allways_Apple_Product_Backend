@@ -38,7 +38,7 @@ export const getExchangeReplacementUnitController = async (req, res) => {
         const trimmedSerial = barcodeValue.trim().toUpperCase();
         const gstConfig = await getOrCreateGstConfig();
 
-        const serialMatch = await ProductSerial.findOne({ serialNumber: trimmedSerial })
+        const serialMatch = await ProductSerial.findOne({ serialNumber: trimmedSerial, isCurrentRecord: { $ne: false } })
             .populate("productId", "name productCode category isSerialized hsnCode isActive isDeleted modelNumber")
             .lean();
 
