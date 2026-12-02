@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
-    "test:serial-repurchase": "node --test tests/serialRepurchase.regression.mjs"
+    "test:serial-repurchase": "node --test tests/serialRepurchase.regression.mjs",
+    "test:service-stats": "node --test tests/serviceListStats.test.mjs"
   },
   "keywords": [],
   "author": "",
