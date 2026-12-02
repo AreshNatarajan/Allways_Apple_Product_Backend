@@ -4,6 +4,7 @@ import Service from "../../models/Service.modal.js";
 import ProductSerial from "../../models/ProductSerial.modal.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 import { normalizeLegacyServiceItems } from "../../services/service/normalizeLegacyServiceItems.js";
+import { buildServiceStatsGroup, shapeServiceStats } from "../../services/service/serviceListStats.js";
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -12,6 +13,10 @@ const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // `branchId` (matched against either origin or service side);
 // everyone else is always scoped to a branch they're involved in
 // (their own branch as either origin or service branch).
+//
+// `stats` (additive - summary cards, see serviceListStats.js) is counted
+// over the SAME filter as the list, minus Status only: `baseFilter` holds
+// every condition except Status, the list adds Status on top.
 export const getAllServicesController = async (req, res) => {
   try {
     const user = req.user;
@@ -21,25 +26,26 @@ export const getAllServicesController = async (req, res) => {
     } = req.query;
     const skip = (parseInt(page) - 1) * parseInt(limit);
 
-    const filter = { isDeleted: false };
+    const baseFilter = { isDeleted: false };
 
     const scopeBranchId = user.role === "SUPER_ADMIN" ? branchId : user.branchId?.toString();
     if (scopeBranchId && scopeBranchId !== "ALL" && mongoose.Types.ObjectId.isValid(scopeBranchId)) {
       const branchObjectId = new mongoose.Types.ObjectId(scopeBranchId);
-      filter.$or = [{ originBranchId: branchObjectId }, { serviceBranchId: branchObjectId }];
+      baseFilter.$or = [{ originBranchId: branchObjectId }, { serviceBranchId: branchObjectId }];
     } else if (user.role !== "SUPER_ADMIN") {
       return errorResponse(res, "Branch not assigned to user", 400);
     }
 
-    if (status && status !== "ALL") filter.status = status;
-    if (serviceType && serviceType !== "ALL") filter.serviceType = serviceType;
-    if (serviceVendorId && mongoose.Types.ObjectId.isValid(serviceVendorId)) filter.serviceVendorId = serviceVendorId;
+    if (serviceType && serviceType !== "ALL") baseFilter.serviceType = serviceType;
+    // ObjectId (not the raw string): find() would cast it either way, but
+    // the stats aggregate's $match does not cast.
+    if (serviceVendorId && mongoose.Types.ObjectId.isValid(serviceVendorId)) baseFilter.serviceVendorId = new mongoose.Types.ObjectId(serviceVendorId);
 
     if (startDate || endDate) {
       const range = {};
       if (startDate) range.$gte = new Date(`${startDate}T00:00:00.000Z`);
       if (endDate) range.$lte = new Date(`${endDate}T23:59:59.999Z`);
-      filter.createdAt = range;
+      baseFilter.createdAt = range;
     }
 
     if (search?.trim()) {
@@ -59,10 +65,12 @@ export const getAllServicesController = async (req, res) => {
       // those units by their real serial number too.
       const matchingUnits = await ProductSerial.find({ serialNumber: searchRegex, isDeleted: false }).select("_id").limit(200).lean();
       if (matchingUnits.length) searchOr.push({ "items.productSerialId": { $in: matchingUnits.map((u) => u._id) } });
-      filter.$and = [...(filter.$and || []), { $or: searchOr }];
+      baseFilter.$and = [...(baseFilter.$and || []), { $or: searchOr }];
     }
 
-    const [services, total] = await Promise.all([
+    const filter = status && status !== "ALL" ? { ...baseFilter, status } : baseFilter;
+
+    const [services, total, statsRows] = await Promise.all([
       Service.find(filter)
         .populate("items.productId", "name category modelNumber")
         .populate("items.productSerialId", "serialNumber")
@@ -74,6 +82,7 @@ export const getAllServicesController = async (req, res) => {
         .limit(parseInt(limit))
         .lean(),
       Service.countDocuments(filter),
+      Service.aggregate([{ $match: baseFilter }, { $group: buildServiceStatsGroup(new Date()) }]),
     ]);
 
     await normalizeLegacyServiceItems(services);
@@ -86,6 +95,7 @@ export const getAllServicesController = async (req, res) => {
         limit: parseInt(limit),
         totalPages: Math.max(1, Math.ceil(total / parseInt(limit))),
       },
+      stats: shapeServiceStats(statsRows[0]),
     });
   } catch (error) {
     console.error("Get All Services Error:", error);
