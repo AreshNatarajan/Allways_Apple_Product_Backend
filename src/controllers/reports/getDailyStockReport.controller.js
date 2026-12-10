@@ -53,7 +53,10 @@ export const getDailyStockReportController = async (req, res) => {
         }
 
         const rows = await ProductSerial.aggregate([
-            { $match: { isDeleted: false, status: "AVAILABLE", currentBranchId: branchObjectId } },
+            // iCloud-locked units stay in ERP stock/inventory but are never
+            // listed on the Daily Stock Report ($ne keeps older units with
+            // no icloud value).
+            { $match: { isDeleted: false, status: "AVAILABLE", icloud: { $ne: true }, currentBranchId: branchObjectId } },
             {
                 $lookup: {
                     from: "products",
