@@ -388,6 +388,23 @@ const saleItemSchema = new mongoose.Schema(
       cable: { type: Boolean, default: false },
       adapter: { type: Boolean, default: false },
     },
+    // Accessories EXPLICITLY marked as owed to the customer but not yet
+    // handed over - tracked separately from `complimentary` (= given)
+    // above, whose meaning is unchanged. An accessory is pending only
+    // when complimentaryPending.<key> is true AND complimentary.<key> is
+    // not; an unchecked given box on its own never means pending. Old
+    // sales have no value here (= nothing pending). See
+    // services/sale/complimentaryPending.js and
+    // PATCH /sale/:id/complimentary.
+    complimentaryPending: {
+      bag: { type: Boolean, default: false },
+      hub: { type: Boolean, default: false },
+      msOffice: { type: Boolean, default: false },
+      case: { type: Boolean, default: false },
+      temperGlass: { type: Boolean, default: false },
+      cable: { type: Boolean, default: false },
+      adapter: { type: Boolean, default: false },
+    },
   },
   { _id: false },
 );

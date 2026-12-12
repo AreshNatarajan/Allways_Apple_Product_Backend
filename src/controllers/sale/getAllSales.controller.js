@@ -7,6 +7,8 @@ import ProductSerial from "../../models/ProductSerial.modal.js";
 import Product from "../../models/Product.modal.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 import paginate from "../../utils/pagination.js";
+import { parseComplimentaryItems, pendingLineElemMatch, pendingComplimentaryOfSale } from "../../services/sale/complimentaryPending.js";
+import { loadDepartedUnitKeys } from "../../services/sale/departedSaleUnits.js";
 
 const PAYMENT_METHODS = ["CASH", "UPI", "CARD", "NET_BANKING", "CHEQUE", "EMI"];
 const STATUS_VALUES = ["DRAFT", "COMPLETED", "CANCELLED"];
@@ -80,6 +82,7 @@ const emptyStatsPayload = (page, limit) => ({
         overview: { totalSales: 0, totalSalesAmount: 0, totalPaidAmount: 0, totalOutstandingAmount: 0 },
         saleStatus: { completed: 0, draft: 0, cancelled: 0 },
         paymentStatus: { paid: 0, partial: 0, pending: 0 },
+        complimentary: { pendingSales: 0 },
     },
     financial: { subtotal: 0, discount: 0, gstAmount: 0, totalAmount: 0, paidAmount: 0, pendingAmount: 0 },
     paymentStats: { totalSalesAmount: 0, totalPaidAmount: 0, totalPendingAmount: 0, paidSaleCount: 0, partialSaleCount: 0, unpaidSaleCount: 0, paymentMethodStats: [] },
@@ -94,7 +97,7 @@ const emptyStatsPayload = (page, limit) => ({
 export const getAllSalesController = async (req, res) => {
     try {
         const { page, limit, skip } = paginate(req);
-        const { search, status, paymentStatus, customerId, branchId, startDate, endDate, processStatus, modelNumber, category, sortBy, sortOrder } = req.query;
+        const { search, status, paymentStatus, customerId, branchId, startDate, endDate, processStatus, modelNumber, category, sortBy, sortOrder, complimentaryStatus, complimentaryItem } = req.query;
         const user = req.user;
 
         // ---- sort ----
@@ -251,6 +254,36 @@ export const getAllSalesController = async (req, res) => {
             andConditions.push({ $or: searchConditions });
         }
 
+        // ---- complimentary pending (see services/sale/complimentaryPending.js) ----
+        // complimentaryStatus=PENDING: completed sales with at least one
+        // unit whose accessory was EXPLICITLY marked pending and not yet
+        // given (optionally only some accessories via complimentaryItem -
+        // one key or a comma list such as "bag,hub", matched with OR), and that
+        // unit has not since been returned / exchanged. Resolved to sale
+        // ids up front so pagination, stats and sorting below work as-is.
+        const parsedComplimentaryItems = parseComplimentaryItems(complimentaryItem);
+        if (parsedComplimentaryItems.error) {
+            return errorResponse(res, parsedComplimentaryItems.error, 400);
+        }
+        const complimentaryKey = parsedComplimentaryItems.keys; // null = every accessory
+        if (complimentaryStatus && !["ALL", "PENDING"].includes(complimentaryStatus)) {
+            return errorResponse(res, "Invalid complimentaryStatus. Allowed: ALL, PENDING", 400);
+        }
+        const complimentaryPendingOnly = complimentaryStatus === "PENDING";
+        if (complimentaryPendingOnly) {
+            const candidates = await Sale.find({
+                ...filter,
+                $and: [...andConditions, { status: "COMPLETED" }, { items: { $elemMatch: pendingLineElemMatch(complimentaryKey) } }],
+            })
+                .select("_id items.isSerialized items.productSerialId items.complimentary items.complimentaryPending")
+                .lean();
+            const departed = await loadDepartedUnitKeys(candidates.map((s) => s._id));
+            const qualifyingIds = candidates
+                .filter((s) => pendingComplimentaryOfSale(s, departed, complimentaryKey).length > 0)
+                .map((s) => s._id);
+            andConditions.push({ status: "COMPLETED" }, { _id: { $in: qualifyingIds } });
+        }
+
         if (andConditions.length > 0) {
             filter.$and = andConditions;
         }
@@ -394,6 +427,10 @@ export const getAllSalesController = async (req, res) => {
             : [];
         const serialDescriptionById = new Map(firstItemSerials.map((s) => [s._id.toString(), s.description]));
 
+        // Page-bounded: units on these sales that were returned / exchanged
+        // since, so their accessories are not reported as still owed.
+        const pageDepartedUnitKeys = await loadDepartedUnitKeys(salesPage.map((s) => s._id));
+
         // ============================================================
         // 3. TRANSFORM PAGE ROWS - bounded to `limit` sales, cheap.
         // ============================================================
@@ -453,6 +490,11 @@ export const getAllSalesController = async (req, res) => {
                 processStatus: sale.processStatus || null,
                 reviewedBy: sale.reviewedBy ? { _id: sale.reviewedBy._id, name: sale.reviewedBy.name, email: sale.reviewedBy.email } : null,
                 reviewedAt: sale.reviewedAt || null,
+                // Units with accessories explicitly marked pending and not
+                // yet given: [{ productSerialId, serialNumber, productName,
+                // modelNumber, pendingItems: ["bag"], pendingLabels: ["Bag"] }].
+                // Empty for every sale that has nothing pending.
+                pendingComplimentary: pendingComplimentaryOfSale(sale, pageDepartedUnitKeys, complimentaryPendingOnly ? complimentaryKey : null),
                 items: sale.items.map((item) => ({
                     _id: item._id,
                     productId: item.productId ? {
@@ -667,6 +709,16 @@ export const getAllSalesController = async (req, res) => {
         // existing frontend already reads it (stats.overview /
         // .saleStatus / .paymentStatus), new stat objects added alongside
         // as top-level keys, not replacing this. ----
+        // Sales in the current filter with something still owed (same rule
+        // as complimentaryStatus=PENDING). Departed-unit lookup only for the
+        // few sales that have a pending flag at all.
+        let complimentaryPendingSales = totalRecords;
+        if (!complimentaryPendingOnly) {
+            const flagged = allFiltered.filter((s) => s.status === "COMPLETED" && pendingComplimentaryOfSale(s).length > 0);
+            const departedForStats = await loadDepartedUnitKeys(flagged.map((s) => s._id));
+            complimentaryPendingSales = flagged.filter((s) => pendingComplimentaryOfSale(s, departedForStats).length > 0).length;
+        }
+
         const stats = {
             overview: {
                 totalSales: totalRecords,
@@ -689,6 +741,9 @@ export const getAllSalesController = async (req, res) => {
                 paid: paidSaleCount,
                 partial: partialSaleCount,
                 pending: unpaidSaleCount,
+            },
+            complimentary: {
+                pendingSales: complimentaryPendingSales,
             },
         };
 
@@ -811,6 +866,8 @@ export const getAllSalesController = async (req, res) => {
                 processStatus: processStatus || "ALL",
                 modelNumber: modelNumber || "",
                 category: category || "ALL",
+                complimentaryStatus: complimentaryPendingOnly ? "PENDING" : "ALL",
+                complimentaryItem: complimentaryKey ? complimentaryKey.join(",") : "ALL",
             },
         });
     } catch (error) {

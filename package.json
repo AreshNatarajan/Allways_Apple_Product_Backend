@@ -7,7 +7,10 @@
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "test:serial-repurchase": "node --test tests/serialRepurchase.regression.mjs",
-    "test:service-stats": "node --test tests/serviceListStats.test.mjs"
+    "test:service-stats": "node --test tests/serviceListStats.test.mjs",
+    "test:complimentary-pending-unit": "node --test tests/saleComplimentaryPending.unit.test.mjs",
+    "test:complimentary-pending": "node --test tests/saleComplimentaryPending.regression.mjs",
+    "test:inventory-macbook-filter": "node --test tests/inventoryMacbookFilter.regression.mjs"
   },
   "keywords": [],
   "author": "",

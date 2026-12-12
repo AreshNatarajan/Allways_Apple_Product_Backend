@@ -11,6 +11,7 @@ import requireSaleBranch from '../../middleware/requireSaleBranch.js';
 // 1. Import the controller function
 import { createSaleController } from '../../controllers/sale/createSale.controller.js';
 import { updateSaleController } from '../../controllers/sale/updateSale.controller.js';
+import { updateSaleComplimentaryController } from '../../controllers/sale/updateSaleComplimentary.controller.js';
 import { getSaleByIdController } from '../../controllers/sale/getSaleById.controller.js';
 import { getAllSalesController } from '../../controllers/sale/getAllSales.controller.js';
 import { uploadSaleSelfieController } from '../../controllers/sale/uploadSaleSelfie.controller.js';
@@ -170,5 +171,10 @@ router.post('/create', authMiddleware, onlyBranchRoles, requirePermission('sale.
 // non-SUPER_ADMIN editor and clears it for a SUPER_ADMIN editor itself,
 // unaffected by this gate.
 router.put('/:id', authMiddleware, requireSaleBranch, requirePermission('sale.edit'), updateSaleController);
+
+// Complimentary accessories of one sale unit: Given / Pending / Not applicable
+// (see updateSaleComplimentary.controller.js). Same sale.edit gate as Sale
+// Edit; touches only that line's complimentary flags + SaleEditHistory.
+router.patch('/:id/complimentary', authMiddleware, requireSaleBranch, requirePermission('sale.edit'), updateSaleComplimentaryController);
 
 export default router;

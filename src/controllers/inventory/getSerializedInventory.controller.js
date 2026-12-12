@@ -11,6 +11,15 @@ import { getLastReturnDates, getAgeStart, daysSince } from "../../services/inven
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+// MacBook Air / MacBook Pro filter - matched on the unit's own Main
+// Description (ProductSerial.description.main, typed at Purchase time,
+// e.g. "Macbook Air M1/8GB/256GB 13\""), never the product name or
+// category. Case-insensitive; tolerates "MacBook", "Mac Book", "Mac-Book".
+const MACBOOK_TYPE_PATTERNS = {
+    AIR: /mac[\s-]*book[\s-]*air/i,
+    PRO: /mac[\s-]*book[\s-]*pro/i,
+};
+
 // purchaseDate lives on the populated Purchase document, not on
 // ProductSerial itself - sorting by a joined field at the Mongo level
 // would require an aggregation pipeline, so it's approximated here by
@@ -53,7 +62,7 @@ const PURCHASE_DATE_SORT_FIELDS = new Set(["age", "purchaseDate"]);
 export const getSerializedInventoryController = async (req, res) => {
     try {
         const { page, limit, skip } = paginate(req);
-        const { search = "", status = "", branchId, category, series, vendorId, modelNumber, minPrice, maxPrice, startDate, endDate, sortBy, sortOrder } = req.query;
+        const { search = "", status = "", branchId, category, series, vendorId, modelNumber, minPrice, maxPrice, startDate, endDate, sortBy, sortOrder, macbookType } = req.query;
         const user = req.user;
         const canViewCost = canViewInventoryCost(user.role);
 
@@ -132,6 +141,14 @@ export const getSerializedInventoryController = async (req, res) => {
         if (modelNumber && modelNumber.trim() !== "") {
             const modelProducts = await Product.find({ modelNumber: modelNumber.trim() }).select("_id").lean();
             andClauses.push({ productId: { $in: modelProducts.map((p) => p._id) } });
+        }
+
+        if (macbookType && macbookType !== "ALL") {
+            const macbookPattern = MACBOOK_TYPE_PATTERNS[String(macbookType).toUpperCase()];
+            if (!macbookPattern) {
+                return errorResponse(res, "Invalid macbookType. Allowed: ALL, AIR, PRO", 400);
+            }
+            andClauses.push({ "description.main": macbookPattern });
         }
 
         if (search && search.trim() !== "" && search !== "undefined") {
@@ -296,6 +313,7 @@ export const getSerializedInventoryController = async (req, res) => {
                 minPrice: minPrice || "", maxPrice: maxPrice || "",
                 startDate: startDate || "", endDate: endDate || "",
                 sortBy: sortBy || "", sortOrder: sortOrder || "desc",
+                macbookType: macbookType ? String(macbookType).toUpperCase() : "ALL",
             },
         });
     } catch (error) {
