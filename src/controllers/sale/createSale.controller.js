@@ -15,6 +15,7 @@ import { recordStockMovement } from "../../services/purchase/recordStockMovement
 import { getOrCreateGstConfig } from "../../services/gstConfig/getOrCreateGstConfig.js";
 import { generateDocumentNumber } from "../../services/documentNumber.service.js";
 import { processTradeIn } from "../../services/sale/tradeInProcessor.service.js";
+import { sanitizePendingFlags } from "../../services/sale/complimentaryPending.js";
 import {
     isShowroomUnitItem,
     resolveShowroomUnits,
@@ -443,6 +444,12 @@ export const createSaleController = async (req, res) => {
                         cable: !!item.complimentary?.cable,
                         adapter: !!item.complimentary?.adapter,
                     },
+                    // Accessories explicitly marked as still owed to the
+                    // customer - only a real `true` counts, and anything
+                    // recorded as given above is never stored as pending
+                    // (see services/sale/complimentaryPending.js). No
+                    // stock / payment / amount effect.
+                    complimentaryPending: sanitizePendingFlags(item.complimentaryPending, item.complimentary),
                 });
 
             } else {
