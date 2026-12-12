@@ -110,6 +110,24 @@ test("applyComplimentaryStatusChange transitions; untouched keys keep their valu
     assert.deepEqual(r3.complimentaryPending, { ...none(), hub: true });
 });
 
+test("GIVEN: givenLineElemMatch / givenKeysOfLine read only complimentary === true", () => {
+    assert.deepEqual(C.givenLineElemMatch("bag"), { isSerialized: true, $or: [{ "complimentary.bag": true }] });
+    assert.deepEqual(C.givenLineElemMatch(["bag", "hub"]).$or, [{ "complimentary.bag": true }, { "complimentary.hub": true }]);
+    assert.equal(C.givenLineElemMatch().$or.length, 7);
+    assert.deepEqual(C.givenKeysOfLine(line({ bag: true, hub: true })), ["bag", "hub"]);
+    assert.deepEqual(C.givenKeysOfLine(line({}, { bag: true })), [], "pending flags are ignored");
+    assert.deepEqual(C.givenKeysOfLine({ isSerialized: true }), [], "complimentary field missing");
+    assert.deepEqual(C.givenKeysOfLine({ isSerialized: false, complimentary: { bag: true } }), [], "non-serialized ignored");
+    assert.deepEqual(C.givenKeysOfLine(line({ bag: "true" })), [], "only real true");
+});
+
+test("GIVEN: saleHasGivenUnit skips departed units", () => {
+    const sale = { _id: "64a000000000000000000009", items: [line({ bag: true }), line({ hub: true }, {}, { productSerialId: "64b000000000000000000002" })] };
+    assert.equal(C.saleHasGivenUnit(sale, new Set(), "bag"), true);
+    assert.equal(C.saleHasGivenUnit(sale, new Set([C.unitKey(sale._id, "64b000000000000000000001")]), "bag"), false);
+    assert.equal(C.saleHasGivenUnit(sale, new Set([C.unitKey(sale._id, "64b000000000000000000001")]), ["bag", "hub"]), true);
+});
+
 test("describeComplimentaryStatus", () => {
     assert.equal(C.describeComplimentaryStatus(none(), none()), "None");
     assert.equal(C.describeComplimentaryStatus({ bag: true, hub: true }, { case: true, bag: true }), "Given: Bag, Hub · Pending: Case");

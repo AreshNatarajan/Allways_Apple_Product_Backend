@@ -72,6 +72,34 @@ export const pendingLineElemMatch = (onlyKey = null) => {
     };
 };
 
+// ---------------------------------------------------------------
+// GIVEN - the Sales List "Complimentary Given" filter. Source of truth is
+// items[].complimentary (the Sale Detail checkboxes): an accessory counts
+// only when complimentary.<key> === true on a serialized line.
+// complimentaryPending is never read here.
+// ---------------------------------------------------------------
+
+// $elemMatch body: a serialized line with at least one of `only` given (OR).
+export const givenLineElemMatch = (onlyKey = null) => ({
+    isSerialized: true,
+    $or: keysOf(onlyKey).map((k) => ({ [`complimentary.${k}`]: true })),
+});
+
+// Accessories of one line that were given (serialized lines only).
+export const givenKeysOfLine = (line, onlyKey = null) => {
+    if (!line || !line.isSerialized) return [];
+    return keysOf(onlyKey).filter((k) => line.complimentary?.[k] === true);
+};
+
+// True when the sale still holds at least one unit (not returned /
+// exchanged - see departedSaleUnits.js) with one of `onlyKey` given.
+export const saleHasGivenUnit = (sale, departedUnitKeys = new Set(), onlyKey = null) =>
+    (sale?.items || []).some((line) => {
+        const serialId = line.productSerialId?._id || line.productSerialId;
+        if (!serialId || departedUnitKeys.has(unitKey(sale._id, serialId))) return false;
+        return givenKeysOfLine(line, onlyKey).length > 0;
+    });
+
 // "saleId:productSerialId" - identifies one unit on one sale.
 export const unitKey = (saleId, productSerialId) => `${String(saleId)}:${String(productSerialId)}`;
 
