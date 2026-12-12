@@ -100,6 +100,39 @@ export const saleHasGivenUnit = (sale, departedUnitKeys = new Set(), onlyKey = n
         return givenKeysOfLine(line, onlyKey).length > 0;
     });
 
+// ---------------------------------------------------------------
+// NOT GIVEN - the Sales List "Complimentary Not Given" filter, also from
+// items[].complimentary only. An accessory is NOT GIVEN only when it is
+// stored as an explicit `false` (Sale Entry always saves all 7 flags, and
+// Sale.modal.js documents an unchecked box as "still owed"). A MISSING
+// value is unknown and never matches: sales made before complimentary
+// tracking existed (no `complimentary` at all, before 2026-08-21) and the
+// three accessories added later (temperGlass / cable / adapter, before
+// 2026-09-16) were simply not recorded.
+// ---------------------------------------------------------------
+
+// $elemMatch body: a serialized line with at least one of `only` stored as
+// false (OR). `{ field: false }` never matches a missing field.
+export const notGivenLineElemMatch = (onlyKey = null) => ({
+    isSerialized: true,
+    $or: keysOf(onlyKey).map((k) => ({ [`complimentary.${k}`]: false })),
+});
+
+// Accessories of one line explicitly recorded as not given.
+export const notGivenKeysOfLine = (line, onlyKey = null) => {
+    if (!line || !line.isSerialized) return [];
+    return keysOf(onlyKey).filter((k) => line.complimentary?.[k] === false);
+};
+
+// True when the sale still holds (not returned / exchanged) at least one
+// unit with one of `onlyKey` explicitly not given.
+export const saleHasNotGivenUnit = (sale, departedUnitKeys = new Set(), onlyKey = null) =>
+    (sale?.items || []).some((line) => {
+        const serialId = line.productSerialId?._id || line.productSerialId;
+        if (!serialId || departedUnitKeys.has(unitKey(sale._id, serialId))) return false;
+        return notGivenKeysOfLine(line, onlyKey).length > 0;
+    });
+
 // "saleId:productSerialId" - identifies one unit on one sale.
 export const unitKey = (saleId, productSerialId) => `${String(saleId)}:${String(productSerialId)}`;
 

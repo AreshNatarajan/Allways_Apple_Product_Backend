@@ -128,6 +128,20 @@ test("GIVEN: saleHasGivenUnit skips departed units", () => {
     assert.equal(C.saleHasGivenUnit(sale, new Set([C.unitKey(sale._id, "64b000000000000000000001")]), ["bag", "hub"]), true);
 });
 
+test("NOT GIVEN: only an explicit false counts; missing values are unknown", () => {
+    assert.deepEqual(C.notGivenLineElemMatch("bag"), { isSerialized: true, $or: [{ "complimentary.bag": false }] });
+    assert.equal(C.notGivenLineElemMatch(["bag", "hub"]).$or.length, 2);
+    assert.deepEqual(C.notGivenKeysOfLine(line({ bag: true })), ["hub", "msOffice", "case", "temperGlass", "cable", "adapter"]);
+    assert.deepEqual(C.notGivenKeysOfLine(line({}), ["bag", "hub"]), ["bag", "hub"]);
+    assert.deepEqual(C.notGivenKeysOfLine({ isSerialized: true }), [], "no complimentary field = unknown");
+    assert.deepEqual(C.notGivenKeysOfLine({ isSerialized: true, complimentary: { bag: true, hub: true, msOffice: false, case: false } }, ["adapter", "msOffice"]), ["msOffice"], "missing key = unknown");
+    assert.deepEqual(C.notGivenKeysOfLine({ isSerialized: false, complimentary: { bag: false } }), [], "non-serialized ignored");
+    assert.deepEqual(C.notGivenKeysOfLine(line({ bag: true }, { bag: false }), "bag"), [], "pending flags ignored");
+    const sale = { _id: "64a000000000000000000009", items: [line({}), line({ bag: true }, {}, { productSerialId: "64b000000000000000000002" })] };
+    assert.equal(C.saleHasNotGivenUnit(sale, new Set(), "bag"), true);
+    assert.equal(C.saleHasNotGivenUnit(sale, new Set([C.unitKey(sale._id, "64b000000000000000000001")]), "bag"), false);
+});
+
 test("describeComplimentaryStatus", () => {
     assert.equal(C.describeComplimentaryStatus(none(), none()), "None");
     assert.equal(C.describeComplimentaryStatus({ bag: true, hub: true }, { case: true, bag: true }), "Given: Bag, Hub · Pending: Case");
