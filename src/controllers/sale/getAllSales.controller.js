@@ -7,7 +7,7 @@ import ProductSerial from "../../models/ProductSerial.modal.js";
 import Product from "../../models/Product.modal.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 import paginate from "../../utils/pagination.js";
-import { parseComplimentaryItems, pendingLineElemMatch, pendingComplimentaryOfSale } from "../../services/sale/complimentaryPending.js";
+import { parseComplimentaryItems, pendingLineElemMatch, pendingComplimentaryOfSale, givenLineElemMatch, saleHasGivenUnit } from "../../services/sale/complimentaryPending.js";
 import { loadDepartedUnitKeys } from "../../services/sale/departedSaleUnits.js";
 
 const PAYMENT_METHODS = ["CASH", "UPI", "CARD", "NET_BANKING", "CHEQUE", "EMI"];
@@ -266,10 +266,29 @@ export const getAllSalesController = async (req, res) => {
             return errorResponse(res, parsedComplimentaryItems.error, 400);
         }
         const complimentaryKey = parsedComplimentaryItems.keys; // null = every accessory
-        if (complimentaryStatus && !["ALL", "PENDING"].includes(complimentaryStatus)) {
-            return errorResponse(res, "Invalid complimentaryStatus. Allowed: ALL, PENDING", 400);
+        if (complimentaryStatus && !["ALL", "PENDING", "GIVEN"].includes(complimentaryStatus)) {
+            return errorResponse(res, "Invalid complimentaryStatus. Allowed: ALL, PENDING, GIVEN", 400);
         }
         const complimentaryPendingOnly = complimentaryStatus === "PENDING";
+        // complimentaryStatus=GIVEN (Sales List "Complimentary Given" filter):
+        // sales still holding at least one serialized unit with any of the
+        // selected accessories recorded as given - items[].complimentary.<key>
+        // === true, the same flags Sale Detail shows. Several accessories =
+        // OR. Units since returned / exchanged don't count. No status is
+        // forced - the Status filter still applies as usual.
+        if (complimentaryStatus === "GIVEN") {
+            const givenCandidates = await Sale.find({
+                ...filter,
+                $and: [...andConditions, { items: { $elemMatch: givenLineElemMatch(complimentaryKey) } }],
+            })
+                .select("_id items.isSerialized items.productSerialId items.complimentary")
+                .lean();
+            const departedForGiven = await loadDepartedUnitKeys(givenCandidates.map((s) => s._id));
+            const givenIds = givenCandidates
+                .filter((s) => saleHasGivenUnit(s, departedForGiven, complimentaryKey))
+                .map((s) => s._id);
+            andConditions.push({ _id: { $in: givenIds } });
+        }
         if (complimentaryPendingOnly) {
             const candidates = await Sale.find({
                 ...filter,
@@ -493,8 +512,11 @@ export const getAllSalesController = async (req, res) => {
                 // Units with accessories explicitly marked pending and not
                 // yet given: [{ productSerialId, serialNumber, productName,
                 // modelNumber, pendingItems: ["bag"], pendingLabels: ["Bag"] }].
-                // Empty for every sale that has nothing pending.
-                pendingComplimentary: pendingComplimentaryOfSale(sale, pageDepartedUnitKeys, complimentaryPendingOnly ? complimentaryKey : null),
+                // Always every pending accessory of the sale (the
+                // complimentaryItem filter only decides WHICH sales match),
+                // and never a returned / exchanged unit. Empty when nothing
+                // is pending.
+                pendingComplimentary: pendingComplimentaryOfSale(sale, pageDepartedUnitKeys),
                 items: sale.items.map((item) => ({
                     _id: item._id,
                     productId: item.productId ? {
@@ -524,6 +546,12 @@ export const getAllSalesController = async (req, res) => {
                     hsnCode: item.hsnCode || "",
                     subtotal: item.subtotal,
                     totalPrice: item.finalAmount,
+                    // Serialized lines only (null otherwise): raw per-accessory
+                    // flags - complimentary = given, complimentaryPending =
+                    // explicitly marked owed. Use pendingComplimentary above for
+                    // what is still owed (it also excludes returned units).
+                    complimentary: item.isSerialized ? (item.complimentary || null) : null,
+                    complimentaryPending: item.isSerialized ? (item.complimentaryPending || null) : null,
                 })),
                 subtotalAmount: sale.subtotalAmount,
                 totalDiscount: sale.totalDiscount,
@@ -866,7 +894,7 @@ export const getAllSalesController = async (req, res) => {
                 processStatus: processStatus || "ALL",
                 modelNumber: modelNumber || "",
                 category: category || "ALL",
-                complimentaryStatus: complimentaryPendingOnly ? "PENDING" : "ALL",
+                complimentaryStatus: complimentaryPendingOnly ? "PENDING" : complimentaryStatus === "GIVEN" ? "GIVEN" : "ALL",
                 complimentaryItem: complimentaryKey ? complimentaryKey.join(",") : "ALL",
             },
         });

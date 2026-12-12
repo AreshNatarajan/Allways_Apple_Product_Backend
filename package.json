@@ -10,6 +10,7 @@
     "test:service-stats": "node --test tests/serviceListStats.test.mjs",
     "test:complimentary-pending-unit": "node --test tests/saleComplimentaryPending.unit.test.mjs",
     "test:complimentary-pending": "node --test tests/saleComplimentaryPending.regression.mjs",
+    "test:complimentary-given": "node --test tests/saleComplimentaryGivenFilter.regression.mjs",
     "test:inventory-macbook-filter": "node --test tests/inventoryMacbookFilter.regression.mjs"
   },
   "keywords": [],

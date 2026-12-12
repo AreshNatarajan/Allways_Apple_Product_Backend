@@ -197,7 +197,11 @@ test("complimentaryItem narrows the filter; invalid values are rejected", async 
     assert.equal((await list(seed.user, { complimentaryStatus: "PENDING", complimentaryItem: "case,hub" })).data.filters.complimentaryItem, "case,hub");
     assert.equal((await list(seed.user, { complimentaryStatus: "PENDING", complimentaryItem: "laptop" })).status, 400);
     assert.equal((await list(seed.user, { complimentaryStatus: "PENDING", complimentaryItem: "bag,laptop" })).status, 400);
-    assert.equal((await list(seed.user, { complimentaryStatus: "GIVEN" })).status, 400);
+    // GIVEN became a valid complimentaryStatus (Complimentary Given filter) -
+    // an unknown status is still rejected, and so are unknown accessories in GIVEN mode.
+    assert.equal((await list(seed.user, { complimentaryStatus: "MAYBE" })).status, 400);
+    assert.equal((await list(seed.user, { complimentaryStatus: "GIVEN", complimentaryItem: "laptop" })).status, 400);
+    assert.equal((await list(seed.user, { complimentaryStatus: "GIVEN", complimentaryItem: "bag,laptop" })).status, 400);
 });
 
 test("unfiltered list keeps working and reports pendingComplimentary per sale", async () => {
@@ -208,6 +212,13 @@ test("unfiltered list keeps working and reports pendingComplimentary per sale", 
     assert.deepEqual(byId[sid(seed.sales.A)].pendingComplimentary.map((p) => p.pendingItems), [["hub"]]);
     assert.deepEqual(byId[sid(seed.sales.B)].pendingComplimentary, []);
     assert.equal(r.data.stats.complimentary.pendingSales, 1);
+    // list items carry the raw flags for the hover preview (serialized lines only)
+    const item1 = byId[sid(seed.sales.A)].items.find((i) => sid(i.productSerialId?._id) === sid(seed.unit(1)._id));
+    assert.deepEqual(item1.complimentary, { ...NONE, bag: true });
+    assert.deepEqual(item1.complimentaryPending, { ...NONE, hub: true });
+    // an accessory filter decides which sales match, but pendingComplimentary still lists everything pending
+    const narrowed = await list(seed.user, { complimentaryStatus: "PENDING", complimentaryItem: "hub,case" });
+    assert.deepEqual(narrowed.data.sales[0].pendingComplimentary.map((p) => p.pendingItems), [["hub"]]);
     // other filters still compose with the new one
     assert.equal((await list(seed.user, { complimentaryStatus: "PENDING", search: SN(3) })).data.pagination.total, 0);
     assert.equal((await list(seed.user, { complimentaryStatus: "PENDING", search: SN(1) })).data.pagination.total, 1);
