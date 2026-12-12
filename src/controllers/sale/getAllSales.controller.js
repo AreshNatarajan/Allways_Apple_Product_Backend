@@ -7,7 +7,7 @@ import ProductSerial from "../../models/ProductSerial.modal.js";
 import Product from "../../models/Product.modal.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 import paginate from "../../utils/pagination.js";
-import { parseComplimentaryItems, pendingLineElemMatch, pendingComplimentaryOfSale, givenLineElemMatch, saleHasGivenUnit } from "../../services/sale/complimentaryPending.js";
+import { parseComplimentaryItems, pendingLineElemMatch, pendingComplimentaryOfSale, givenLineElemMatch, saleHasGivenUnit, notGivenLineElemMatch, saleHasNotGivenUnit } from "../../services/sale/complimentaryPending.js";
 import { loadDepartedUnitKeys } from "../../services/sale/departedSaleUnits.js";
 
 const PAYMENT_METHODS = ["CASH", "UPI", "CARD", "NET_BANKING", "CHEQUE", "EMI"];
@@ -266,8 +266,8 @@ export const getAllSalesController = async (req, res) => {
             return errorResponse(res, parsedComplimentaryItems.error, 400);
         }
         const complimentaryKey = parsedComplimentaryItems.keys; // null = every accessory
-        if (complimentaryStatus && !["ALL", "PENDING", "GIVEN"].includes(complimentaryStatus)) {
-            return errorResponse(res, "Invalid complimentaryStatus. Allowed: ALL, PENDING, GIVEN", 400);
+        if (complimentaryStatus && !["ALL", "PENDING", "GIVEN", "NOT_GIVEN"].includes(complimentaryStatus)) {
+            return errorResponse(res, "Invalid complimentaryStatus. Allowed: ALL, PENDING, GIVEN, NOT_GIVEN", 400);
         }
         const complimentaryPendingOnly = complimentaryStatus === "PENDING";
         // complimentaryStatus=GIVEN (Sales List "Complimentary Given" filter):
@@ -276,18 +276,27 @@ export const getAllSalesController = async (req, res) => {
         // === true, the same flags Sale Detail shows. Several accessories =
         // OR. Units since returned / exchanged don't count. No status is
         // forced - the Status filter still applies as usual.
-        if (complimentaryStatus === "GIVEN") {
-            const givenCandidates = await Sale.find({
+        // complimentaryStatus=NOT_GIVEN (Sales List "Complimentary Not Given"
+        // filter) is the same flow with the opposite test: any selected
+        // accessory stored as an explicit `false` (a missing value is unknown,
+        // never "not given" - see services/sale/complimentaryPending.js).
+        const UNIT_COMPLIMENTARY_MODES = {
+            GIVEN: { elemMatch: givenLineElemMatch, saleMatches: saleHasGivenUnit },
+            NOT_GIVEN: { elemMatch: notGivenLineElemMatch, saleMatches: saleHasNotGivenUnit },
+        };
+        const unitComplimentaryMode = UNIT_COMPLIMENTARY_MODES[complimentaryStatus];
+        if (unitComplimentaryMode) {
+            const unitCandidates = await Sale.find({
                 ...filter,
-                $and: [...andConditions, { items: { $elemMatch: givenLineElemMatch(complimentaryKey) } }],
+                $and: [...andConditions, { items: { $elemMatch: unitComplimentaryMode.elemMatch(complimentaryKey) } }],
             })
                 .select("_id items.isSerialized items.productSerialId items.complimentary")
                 .lean();
-            const departedForGiven = await loadDepartedUnitKeys(givenCandidates.map((s) => s._id));
-            const givenIds = givenCandidates
-                .filter((s) => saleHasGivenUnit(s, departedForGiven, complimentaryKey))
+            const departedForUnits = await loadDepartedUnitKeys(unitCandidates.map((s) => s._id));
+            const matchingIds = unitCandidates
+                .filter((s) => unitComplimentaryMode.saleMatches(s, departedForUnits, complimentaryKey))
                 .map((s) => s._id);
-            andConditions.push({ _id: { $in: givenIds } });
+            andConditions.push({ _id: { $in: matchingIds } });
         }
         if (complimentaryPendingOnly) {
             const candidates = await Sale.find({
@@ -894,7 +903,7 @@ export const getAllSalesController = async (req, res) => {
                 processStatus: processStatus || "ALL",
                 modelNumber: modelNumber || "",
                 category: category || "ALL",
-                complimentaryStatus: complimentaryPendingOnly ? "PENDING" : complimentaryStatus === "GIVEN" ? "GIVEN" : "ALL",
+                complimentaryStatus: complimentaryPendingOnly ? "PENDING" : unitComplimentaryMode ? complimentaryStatus : "ALL",
                 complimentaryItem: complimentaryKey ? complimentaryKey.join(",") : "ALL",
             },
         });
