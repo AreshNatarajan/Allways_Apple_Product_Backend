@@ -254,14 +254,27 @@ export const getScannerBarcodeByAvailableProductController = async (req, res) =>
         // checked separately with specific messages, rather than
         // collapsing "doesn't exist" and "exists but not here/sold out"
         // into the same generic 404.
-        const batchStock = await BatchStock.findOne({
-            barcode: trimmedBarcode,
-        })
-            .populate(
-                "productId",
-                "name productCode category isSerialized hsnCode isActive isDeleted"
-            )
-            .lean();
+        //
+        // One barcode can be on several BatchStock rows - one per branch
+        // (a transfer receive copies the source barcode onto the
+        // destination branch's row; a CENTRAL purchase splits one batch
+        // across branches) - unique only per {barcode, branchId}. So the
+        // scanning branch's OWN row is looked up first; any other branch's
+        // row is used only to explain why this branch can't sell it.
+        // (A bare findOne({ barcode }) returned whichever branch came first
+        // in the {barcode, branchId} index, so one branch always got
+        // "belongs to a different branch" despite having stock.)
+        const batchStockPopulate = [
+            "productId",
+            "name productCode category isSerialized hsnCode isActive isDeleted",
+        ];
+        const batchStock =
+            (await BatchStock.findOne({ barcode: trimmedBarcode, branchId: branchObjectId })
+                .populate(...batchStockPopulate)
+                .lean()) ||
+            (await BatchStock.findOne({ barcode: trimmedBarcode })
+                .populate(...batchStockPopulate)
+                .lean());
 
         if (batchStock && batchStock.productId) {
             const product = batchStock.productId;
