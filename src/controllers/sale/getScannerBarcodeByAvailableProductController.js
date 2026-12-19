@@ -264,17 +264,23 @@ export const getScannerBarcodeByAvailableProductController = async (req, res) =>
         // (A bare findOne({ barcode }) returned whichever branch came first
         // in the {barcode, branchId} index, so one branch always got
         // "belongs to a different branch" despite having stock.)
+        //
+        // A manually typed BATCH NUMBER is accepted too (Sale Entry lets
+        // staff type it): most batches' barcode IS their batch number, but
+        // older ones carry a different printed barcode, so the batch
+        // number is tried after the barcode - always own branch first.
+        // Read-only lookups: nothing here writes any branch's BatchStock.
         const batchStockPopulate = [
             "productId",
             "name productCode category isSerialized hsnCode isActive isDeleted",
         ];
+        const findBatchStock = (filter) =>
+            BatchStock.findOne(filter).populate(...batchStockPopulate).lean();
         const batchStock =
-            (await BatchStock.findOne({ barcode: trimmedBarcode, branchId: branchObjectId })
-                .populate(...batchStockPopulate)
-                .lean()) ||
-            (await BatchStock.findOne({ barcode: trimmedBarcode })
-                .populate(...batchStockPopulate)
-                .lean());
+            (await findBatchStock({ barcode: trimmedBarcode, branchId: branchObjectId })) ||
+            (await findBatchStock({ batchNumber: trimmedBarcode, branchId: branchObjectId })) ||
+            (await findBatchStock({ barcode: trimmedBarcode })) ||
+            (await findBatchStock({ batchNumber: trimmedBarcode }));
 
         if (batchStock && batchStock.productId) {
             const product = batchStock.productId;
