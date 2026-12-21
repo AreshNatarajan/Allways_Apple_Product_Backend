@@ -15,6 +15,7 @@ import { itcPercentForBatchStock } from "../../services/sale/tradeInItc.js";
 import { recordStockMovement } from "../../services/purchase/recordStockMovement.js";
 import { getOrCreateGstConfig } from "../../services/gstConfig/getOrCreateGstConfig.js";
 import { canAccessSaleBranch, OTHER_BRANCH_SALE_MESSAGE } from "../../services/sale/saleBranchAccess.js";
+import { computeTradeInSettlement } from "../../services/sale/tradeInSettlement.js";
 import {
     successResponse,
     errorResponse,
@@ -946,7 +947,15 @@ export const updateSaleController = async (req, res) => {
         // up front (netPayableAmount, same as createSale.controller.js) and a
         // post-sale one was credited against pending (tradeInCreditApplied,
         // createSaleTradeIn.controller.js). Both must survive an edit.
-        const saleTradeInValue = sale.tradeInEnabled ? round2(sale.tradeInTotalValue || 0) : 0;
+        // Sale Create Exchange where the showroom paid the customer
+        // (tradeInSettlementDirection SHOWROOM_PAYS): only the part of the
+        // trade-in that covered the sale is credit on it - the rest was
+        // already refunded in cash (tradeInRefundDetails).
+        const saleTradeInRefund = sale.tradeInEnabled ? round2(sale.tradeInRefundAmount || 0) : 0;
+        if (saleTradeInRefund > 0 && totalAmount !== round2(sale.totalAmount)) {
+            throw buildValidationError("The exchange refund was already paid to the customer, so this sale's amount can't change. Payments, notes and evidence can still be edited.");
+        }
+        const saleTradeInValue = sale.tradeInEnabled ? round2((sale.tradeInTotalValue || 0) - saleTradeInRefund) : 0;
         const tradeInCredit = round2(sale.tradeInCreditApplied || 0);
         // Balance already cleared by customer returns (createSaleReturn
         // .controller.js) - must survive an edit, same as tradeInCredit.
@@ -1019,6 +1028,12 @@ export const updateSaleController = async (req, res) => {
         sale.totalProfitAfterGst = totalProfitAfterGst;
         sale.totalAmount = totalAmount;
         if (sale.tradeInEnabled) sale.netPayableAmount = round2(totalAmount - saleTradeInValue);
+        // Keep the Sale Create Exchange direction in step with the edited
+        // amount (a total below the trade-in value is refused above, so a
+        // refund is never created by an edit).
+        if (sale.tradeInSettlementDirection && saleTradeInRefund === 0) {
+            sale.tradeInSettlementDirection = computeTradeInSettlement(totalAmount, sale.tradeInTotalValue || 0).direction;
+        }
         sale.paymentDetails = finalPaymentDetails;
         sale.convenienceFee = convenienceFee;
         sale.paidAmount = paidAmount;

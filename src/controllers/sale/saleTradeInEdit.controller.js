@@ -47,6 +47,7 @@ import StockMovement from "../../models/StockMovement.model.js";
 import { applyCustomerDetails } from "../../services/customer/customerDetails.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 import { canAccessSaleBranch } from "../../services/sale/saleBranchAccess.js";
+import { computeTradeInSettlement } from "../../services/sale/tradeInSettlement.js";
 
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
@@ -407,6 +408,9 @@ export const updateSaleTradeInController = async (req, res) => {
             if (delta !== 0) {
                 const newPending = round2(sale.pendingAmount - delta);
                 if (tradeInKey === "SALE") {
+                    if ((sale.tradeInRefundAmount || 0) > 0) {
+                        throw validationError("The exchange refund was already paid to the customer, so this trade-in's value can't change. Photos, descriptions, MDM and iCloud can still be edited.");
+                    }
                     if (round2((sale.tradeInTotalValue || 0) + delta) > sale.totalAmount) throw validationError("The trade-in value can't be more than the sale amount");
                 } else if (tradeInDoc.settlementType === "COMPANY_REFUNDS") {
                     throw validationError("A refund was already paid for this trade-in, so its value can't change. Photos, descriptions, MDM and iCloud can still be edited.");
@@ -420,6 +424,10 @@ export const updateSaleTradeInController = async (req, res) => {
                 if (tradeInKey === "SALE") {
                     sale.tradeInTotalValue = round2((sale.tradeInTotalValue || 0) + delta);
                     sale.netPayableAmount = round2((sale.netPayableAmount ?? round2(sale.totalAmount - oldValue)) - delta);
+                    // Sale Create Exchange direction follows the new value.
+                    if (sale.tradeInSettlementDirection) {
+                        sale.tradeInSettlementDirection = computeTradeInSettlement(sale.totalAmount, sale.tradeInTotalValue).direction;
+                    }
                 } else {
                     tradeInDoc.totalValue = newValue;
                     tradeInDoc.appliedToPending = round2((tradeInDoc.appliedToPending || 0) + delta);

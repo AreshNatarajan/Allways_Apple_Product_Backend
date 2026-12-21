@@ -15,6 +15,7 @@ import { recordStockMovement } from "../../services/purchase/recordStockMovement
 import { getOrCreateGstConfig } from "../../services/gstConfig/getOrCreateGstConfig.js";
 import { generateDocumentNumber } from "../../services/documentNumber.service.js";
 import { processTradeIn } from "../../services/sale/tradeInProcessor.service.js";
+import { computeTradeInSettlement, validateRefundSettlementDetails, SALE_CREATE_REFUND_MESSAGES } from "../../services/sale/tradeInSettlement.js";
 import { sanitizePendingFlags } from "../../services/sale/complimentaryPending.js";
 import {
     isShowroomUnitItem,
@@ -70,6 +71,11 @@ export const createSaleController = async (req, res) => {
             // neither of which this payload shape touches.
             tradeInEnabled = false,
             tradeInItems = [],
+            // Exchange where the trade-in is worth more than the sale: the
+            // refund the showroom pays the customer (same entry shape as a
+            // post-sale trade-in's settlementDetails). See
+            // services/sale/tradeInSettlement.js.
+            tradeInRefundDetails = [],
         } = req.body;
 
         // ============================================================
@@ -681,10 +687,29 @@ export const createSaleController = async (req, res) => {
             if (totalExchangeValue <= 0) {
                 return rollback("Exchange value must be greater than 0");
             }
-            if (totalExchangeValue > calculatedTotalAmount) {
+            // Replacement (any SHOWROOM_UNIT item): unchanged rule - its
+            // credit can never exceed the sale amount.
+            if (showroomUnits.length > 0 && totalExchangeValue > calculatedTotalAmount) {
                 return rollback("Exchange value cannot be greater than the sale amount");
             }
         }
+
+        // Exchange (Type 1 trade-in only, no Replacement unit): settle the
+        // difference either way - see services/sale/tradeInSettlement.js.
+        //   CUSTOMER_PAYS -> customer pays the difference (payableAmount)
+        //   SHOWROOM_PAYS -> showroom refunds the difference (tradeInRefundDetails)
+        //   SETTLED       -> nothing to pay
+        const exchangeSettlement = tradeInEnabled && showroomUnits.length === 0
+            ? computeTradeInSettlement(calculatedTotalAmount, totalExchangeValue)
+            : null;
+        const refundCheck = validateRefundSettlementDetails({
+            settlementDetails: tradeInRefundDetails,
+            refundAmount: exchangeSettlement ? exchangeSettlement.showroomPays : 0,
+            user,
+            messages: SALE_CREATE_REFUND_MESSAGES,
+        });
+        if (refundCheck.error) return rollback(refundCheck.error);
+        const validatedRefundDetails = refundCheck.details;
 
         // ============================================================
         // 5. PAYMENT LOGIC
@@ -697,9 +722,19 @@ export const createSaleController = async (req, res) => {
         // uses it instead of calculatedTotalAmount whenever a trade-in
         // is active, leaving the per-item math above and the stored
         // gross totalAmount below completely untouched.
-        const payableAmount = tradeInEnabled
-            ? round2(calculatedTotalAmount - totalExchangeValue)
-            : round2(calculatedTotalAmount);
+        const payableAmount = exchangeSettlement
+            ? exchangeSettlement.customerPays
+            : tradeInEnabled
+                ? round2(calculatedTotalAmount - totalExchangeValue)
+                : round2(calculatedTotalAmount);
+
+        if (exchangeSettlement?.direction === "SHOWROOM_PAYS" && paidAmount > 0) {
+            const sym = gstConfig.currency?.symbol || "₹";
+            return rollback(`No customer payment is needed - the showroom pays the customer ${sym}${exchangeSettlement.showroomPays}. Record it as the exchange refund instead.`);
+        }
+        if (exchangeSettlement?.direction === "SETTLED" && paidAmount > 0) {
+            return rollback("No customer payment is needed - the exchange is settled with no balance");
+        }
 
         if (paidAmount > payableAmount) {
             const sym = gstConfig.currency?.symbol || "₹";
@@ -713,6 +748,10 @@ export const createSaleController = async (req, res) => {
             paymentStatus = "PAID";
         } else if (paidAmount > 0 && paidAmount < payableAmount) {
             paymentStatus = "PARTIAL";
+        } else if (exchangeSettlement && pendingAmount === 0) {
+            // Exchange fully covered by the trade-in (SETTLED) or the
+            // showroom paying the customer (SHOWROOM_PAYS): nothing is owed.
+            paymentStatus = "PAID";
         }
 
         // ============================================================
@@ -768,6 +807,9 @@ export const createSaleController = async (req, res) => {
                 tradeInPurchaseId,
                 tradeInTotalValue: totalExchangeValue,
                 netPayableAmount: tradeInEnabled ? payableAmount : null,
+                tradeInSettlementDirection: exchangeSettlement ? exchangeSettlement.direction : null,
+                tradeInRefundAmount: exchangeSettlement ? exchangeSettlement.showroomPays : 0,
+                tradeInRefundDetails: validatedRefundDetails,
                 paymentDetails: validatedPaymentDetails,
                 convenienceFee: sumConvenienceFee(validatedPaymentDetails),
                 paidAmount: paidAmount,
