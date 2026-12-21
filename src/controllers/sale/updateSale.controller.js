@@ -23,19 +23,22 @@ import {
 
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
-// Same rule as Sale Create: the reference (original) price is fixed, the
-// discount is whatever the actual price falls short of it, never negative,
-// and the actual price may not exceed the reference. The client never
-// supplies the discount; only the actual (final) unit price it typed.
-const deriveUnitDiscount = (referencePrice, actualPriceRaw, label) => {
+// Same rule as Sale Create: at or below the reference (original) price, the
+// reference stays and the discount is whatever the actual price falls short
+// of it, never negative. Above it is allowed: the actual price becomes the
+// line's reference (its stored sellingPrice) with no discount, so the line,
+// invoice, GST and profit carry the real price. The client never supplies
+// the discount; only the actual (final) unit price it typed.
+// Returns { reference, discount } - discount per unit.
+const deriveUnitPricing = (referencePrice, actualPriceRaw, label) => {
     const actual = round2(parseFloat(actualPriceRaw));
     if (!Number.isFinite(actual) || actual <= 0) {
         throw buildValidationError(`Selling price must be greater than 0 for ${label}`);
     }
     if (actual > round2(referencePrice)) {
-        throw buildValidationError(`Selling price cannot exceed the original price for ${label}`);
+        return { reference: actual, discount: 0 };
     }
-    return Math.max(0, round2(referencePrice - actual));
+    return { reference: referencePrice, discount: Math.max(0, round2(referencePrice - actual)) };
 };
 
 // GST % an EXISTING sale line was sold at, so correcting a line that keeps
@@ -386,7 +389,9 @@ export const updateSaleController = async (req, res) => {
             let newSellingPrice = referencePrice;
             let newDiscount = swapping ? 0 : (line.discount || 0);
             if (finalPriceRaw !== undefined && finalPriceRaw !== null && finalPriceRaw !== "") {
-                newDiscount = deriveUnitDiscount(referencePrice, finalPriceRaw, targetSerial.serialNumber);
+                const priced = deriveUnitPricing(referencePrice, finalPriceRaw, targetSerial.serialNumber);
+                newSellingPrice = priced.reference;
+                newDiscount = priced.discount;
             } else if (swapping) {
                 newSellingPrice = line.sellingPrice;
                 newDiscount = line.discount || 0;
@@ -587,7 +592,9 @@ export const updateSaleController = async (req, res) => {
             let newSellingPrice = swapping && Number(targetBatchStock.sellingPrice) > 0 ? Number(targetBatchStock.sellingPrice) : line.sellingPrice;
             let newDiscount = swapping ? 0 : round2(oldUnitDiscount * newQuantity);
             if (finalPriceRaw !== undefined && finalPriceRaw !== null && finalPriceRaw !== "") {
-                newDiscount = round2(deriveUnitDiscount(newSellingPrice, finalPriceRaw, line.productName) * newQuantity);
+                const priced = deriveUnitPricing(newSellingPrice, finalPriceRaw, line.productName);
+                newSellingPrice = priced.reference;
+                newDiscount = round2(priced.discount * newQuantity);
             }
 
             const subtotal = round2(newSellingPrice * newQuantity);
@@ -669,11 +676,14 @@ export const updateSaleController = async (req, res) => {
             if (!product.isSerialized) throw buildValidationError(`${product.name} is not a serialized product`);
             if (!product.hsnCode?.trim()) throw buildValidationError(`${product.name} has no HSN/SAC code set on the product master`);
 
-            const sellingPrice = parseFloat(sp) || 0;
+            let sellingPrice = parseFloat(sp) || 0;
             if (sellingPrice <= 0) throw buildValidationError(`Selling price must be greater than 0 for ${product.name}`);
-            const discount = (fp !== undefined && fp !== null && fp !== "")
-                ? deriveUnitDiscount(sellingPrice, fp, product.name)
-                : (parseFloat(disc) || 0);
+            let discount = parseFloat(disc) || 0;
+            if (fp !== undefined && fp !== null && fp !== "") {
+                const priced = deriveUnitPricing(sellingPrice, fp, product.name);
+                sellingPrice = priced.reference;
+                discount = priced.discount;
+            }
             if (discount < 0) throw buildValidationError(`Discount cannot be negative for ${product.name}`);
 
             const serial = await ProductSerial.findOne({
@@ -781,12 +791,15 @@ export const updateSaleController = async (req, res) => {
             if (!product.hsnCode?.trim()) throw buildValidationError(`${product.name} has no HSN/SAC code set on the product master`);
 
             const quantity = parseFloat(qtyRaw) || 0;
-            const sellingPrice = parseFloat(sp) || 0;
+            let sellingPrice = parseFloat(sp) || 0;
             if (quantity <= 0) throw buildValidationError(`Quantity must be greater than 0 for ${product.name}`);
             if (sellingPrice <= 0) throw buildValidationError(`Selling price must be greater than 0 for ${product.name}`);
-            const discount = (fp !== undefined && fp !== null && fp !== "")
-                ? round2(deriveUnitDiscount(sellingPrice, fp, product.name) * quantity)
-                : (parseFloat(disc) || 0);
+            let discount = parseFloat(disc) || 0;
+            if (fp !== undefined && fp !== null && fp !== "") {
+                const priced = deriveUnitPricing(sellingPrice, fp, product.name);
+                sellingPrice = priced.reference;
+                discount = round2(priced.discount * quantity);
+            }
             if (discount < 0) throw buildValidationError(`Discount cannot be negative for ${product.name}`);
 
             const batchStock = await BatchStock.findOne({
