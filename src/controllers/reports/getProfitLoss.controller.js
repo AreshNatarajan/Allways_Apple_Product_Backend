@@ -23,6 +23,7 @@ import {
   movementsFromReturn,
   movementsFromExchange,
   movementsFromTradeIn,
+  movementsFromSaleExchangeRefund,
   sortMovements,
   serialCoverImage,
   serialConditionNote,
@@ -376,6 +377,9 @@ export const getSerializedUnitPL = async (match) => {
         totalAmount: 1,
         tradeInTotalValue: 1,
         netPayableAmount: 1,
+        tradeInSettlementDirection: 1,
+        tradeInRefundAmount: 1,
+        tradeInRefundDetails: 1,
         paidAmount: 1,
         pendingAmount: 1,
         paymentStatus: 1,
@@ -583,7 +587,11 @@ export const getSerializedUnitPL = async (match) => {
     // Sale Details: this unit's own photo ("" when it has none - the UI shows a
     // category icon) and every stored payment / refund against the sale.
     productImage: serialCoverImage(r.productSerialId ? serialById.get(String(r.productSerialId)) : null),
-    payments: sortMovements([...movementsFromSalePayments(r.paymentDetails), ...(laterMovementsBySale.get(String(r.saleId)) || [])]),
+    payments: sortMovements([
+      ...movementsFromSalePayments(r.paymentDetails),
+      ...movementsFromSaleExchangeRefund(r.tradeInRefundDetails),
+      ...(laterMovementsBySale.get(String(r.saleId)) || []),
+    ]),
     salePendingAmount: round2(r.pendingAmount || 0),
     salePaymentStatus: r.paymentStatus || "",
     // Sale Details > Exchange: what the customer handed in on this sale
@@ -611,6 +619,9 @@ export const getSerializedUnitPL = async (match) => {
       totalAmount: round2(r.totalAmount || 0),
       tradeInTotalValue: round2(r.tradeInTotalValue || 0),
       netPayableAmount: r.netPayableAmount === null || r.netPayableAmount === undefined ? null : round2(r.netPayableAmount),
+      // Sale Create Exchange settlement (null on older sales / Replacement).
+      settlementDirection: r.tradeInSettlementDirection || null,
+      refundAmount: round2(r.tradeInRefundAmount || 0),
       paidAmount: round2(r.paidAmount || 0),
       pendingAmount: round2(r.pendingAmount || 0),
       paymentStatus: r.paymentStatus || "",

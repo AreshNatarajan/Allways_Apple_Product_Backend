@@ -79,6 +79,7 @@ export const getMoneyAnalyticsController = async (req, res) => {
       returnRefunds,
       exchangeRefunds,
       tradeInRefunds,
+      saleExchangeRefunds,
       outstandingCustomer,
       vendorPayable,
       collectionByMethod,
@@ -90,6 +91,7 @@ export const getMoneyAnalyticsController = async (req, res) => {
       getReturnRefunds(branchObjectId, start, end),
       getExchangeRefunds(branchObjectId, start, end),
       getTradeInRefunds(branchObjectId, start, end),
+      getSaleExchangeRefunds(branchObjectId, start, end),
       getOutstandingCustomerPayments(branchObjectId),
       getVendorPayable(branchObjectId),
       getCollectionByMethod(branchObjectId, start, end),
@@ -113,7 +115,9 @@ export const getMoneyAnalyticsController = async (req, res) => {
     const profitAfterTax = round2(salesTotals.totalProfitAfterGst + (adjustments.profitAdjustment - adjustments.gstAdjustment));
 
     const discountsGiven = round2(salesTotals.totalDiscount);
-    const refunds = round2(returnRefunds + exchangeRefunds + tradeInRefunds);
+    // Each refund source is its own stored record (SaleReturn, SaleExchange,
+    // SaleTradeIn, Sale.tradeInRefundDetails) - none is counted twice.
+    const refunds = round2(returnRefunds + exchangeRefunds + tradeInRefunds + saleExchangeRefunds);
 
     // Net Sales as the single canonical margin denominator across the
     // whole Analytics module - see LOGIC.md §2.13/§5.5 (the existing
@@ -134,6 +138,9 @@ export const getMoneyAnalyticsController = async (req, res) => {
         netTransactionValue,
         returnsValue: round2(returnsValue),
         refunds,
+        // Cash OUT where the showroom paid the customer on a Sale Create
+        // Exchange (trade-in worth more than the sale) - already in refunds.
+        exchangeSettlementRefunds: round2(saleExchangeRefunds),
         discountsGiven,
         profitMarginPercent,
       },
@@ -280,6 +287,26 @@ const getTradeInRefunds = async (branchObjectId, start, end) => {
     { $match: match },
     { $unwind: "$settlementDetails" },
     { $group: { _id: null, total: { $sum: "$settlementDetails.amount" } } },
+  ]);
+  return agg?.total || 0;
+};
+
+// Sale Create Exchange where the trade-in was worth more than the sale:
+// the showroom paid the customer the difference (Sale.tradeInRefundDetails,
+// services/sale/tradeInSettlement.js). Dated by each refund entry; a
+// post-sale trade-in refund lives on SaleTradeIn (above), never here.
+const getSaleExchangeRefunds = async (branchObjectId, start, end) => {
+  const match = {
+    status: "COMPLETED",
+    isDeleted: false,
+    tradeInSettlementDirection: "SHOWROOM_PAYS",
+    ...(branchObjectId ? { branchId: branchObjectId } : {}),
+  };
+  const [agg] = await Sale.aggregate([
+    { $match: match },
+    { $unwind: "$tradeInRefundDetails" },
+    { $match: { "tradeInRefundDetails.date": { $gte: start, $lte: end } } },
+    { $group: { _id: null, total: { $sum: "$tradeInRefundDetails.amount" } } },
   ]);
   return agg?.total || 0;
 };

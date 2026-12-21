@@ -75,7 +75,9 @@ const tradeInItemSchema = new mongoose.Schema(
 // refundDetailSchema - here it only ever covers the COMPANY_REFUNDS
 // direction (a customer trading in never pays extra), since totalValue
 // is credit given TO the customer, never something they owe.
-const settlementDetailSchema = new mongoose.Schema(
+// Exported: Sale.tradeInRefundDetails (Sale Create Exchange refund) uses the
+// same shape.
+export const settlementDetailSchema = new mongoose.Schema(
   {
     amount: {
       type: Number,

@@ -4,6 +4,7 @@ import Sale from "../../models/Sale.modal.js";
 import SaleTradeIn from "../../models/SaleTradeIn.modal.js";
 import Customer from "../../models/Customer.modal.js";
 import { processTradeIn } from "../../services/sale/tradeInProcessor.service.js";
+import { validateRefundSettlementDetails, POST_SALE_REFUND_MESSAGES } from "../../services/sale/tradeInSettlement.js";
 import { getOrCreateGstConfig } from "../../services/gstConfig/getOrCreateGstConfig.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 import { canAccessSaleBranch, OTHER_BRANCH_SALE_MESSAGE } from "../../services/sale/saleBranchAccess.js";
@@ -114,46 +115,19 @@ export const createSaleTradeInController = async (req, res) => {
         const overageAmount = round2(totalValue - appliedToPending);
         const settlementType = overageAmount > 0 ? "COMPANY_REFUNDS" : "NONE";
 
-        let validatedSettlementDetails = [];
-        if (settlementType === "NONE") {
-            if (Array.isArray(settlementDetails) && settlementDetails.length > 0) {
-                throw buildValidationError("No refund settlement is needed when the trade-in doesn't exceed the pending amount");
-            }
-        } else {
-            if (!Array.isArray(settlementDetails) || settlementDetails.length === 0) {
-                throw buildValidationError("Refund details are required since the trade-in value exceeds the pending amount");
-            }
-            validatedSettlementDetails = settlementDetails.map((s) => {
-                const amount = Number(s.amount);
-                if (!amount || amount <= 0) {
-                    throw buildValidationError("Each refund entry needs an amount greater than 0");
-                }
-                return {
-                    amount,
-                    date: s.date ? new Date(s.date) : new Date(),
-                    method: s.method || "CASH",
-                    notes: s.notes || "",
-                    attachments: Array.isArray(s.attachments)
-                        ? s.attachments
-                            .filter((a) => a && typeof a.url === "string" && a.url.trim())
-                            .map((a) => ({
-                                url: a.url.trim(),
-                                key: typeof a.key === "string" ? a.key.trim() : null,
-                                name: typeof a.name === "string" ? a.name.trim().slice(0, 200) : "",
-                            }))
-                        : [],
-                    handledBy: {
-                        userId: user._id,
-                        name: user.name || "",
-                        role: user.role || "",
-                    },
-                };
-            });
-            const settlementSum = round2(validatedSettlementDetails.reduce((sum, s) => sum + s.amount, 0));
-            if (settlementSum !== overageAmount) {
-                throw buildValidationError(`Refund total (${settlementSum}) must exactly match the overage amount (${overageAmount})`);
-            }
+        // Same validation as before, now shared with Sale Create's
+        // exchange refund (services/sale/tradeInSettlement.js) - messages
+        // unchanged.
+        const refundCheck = validateRefundSettlementDetails({
+            settlementDetails,
+            refundAmount: settlementType === "NONE" ? 0 : overageAmount,
+            user,
+            messages: POST_SALE_REFUND_MESSAGES,
+        });
+        if (refundCheck.error) {
+            throw buildValidationError(refundCheck.error);
         }
+        const validatedSettlementDetails = refundCheck.details;
 
         const [tradeInDoc] = await SaleTradeIn.create(
             [

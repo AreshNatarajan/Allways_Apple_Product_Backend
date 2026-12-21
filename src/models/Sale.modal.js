@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { settlementDetailSchema as tradeInSettlementDetailSchema } from "./SaleTradeIn.modal.js";
 
 // ============================================================
 // PAYMENT DETAILS
@@ -669,6 +670,33 @@ const salesSchema = new mongoose.Schema(
       type: Number,
       default: null,
       min: 0,
+    },
+
+    // ----------------------------------------------------------
+    // SALE-TIME EXCHANGE SETTLEMENT (services/sale/tradeInSettlement.js)
+    // Set only for an Exchange (Type 1 trade-in) at Sale Create; null on
+    // every sale without one, on older sales and on a Replacement.
+    //   CUSTOMER_PAYS  sale amount > trade-in value: the customer pays the
+    //                  difference (netPayableAmount).
+    //   SHOWROOM_PAYS  trade-in value > sale amount: the showroom pays the
+    //                  customer tradeInRefundAmount, recorded in
+    //                  tradeInRefundDetails (cash OUT). netPayableAmount 0.
+    //   SETTLED        equal values: nothing to pay either way.
+    // A post-sale trade-in keeps its own refund on SaleTradeIn - never here.
+    tradeInSettlementDirection: {
+      type: String,
+      enum: ["CUSTOMER_PAYS", "SHOWROOM_PAYS", "SETTLED", null],
+      default: null,
+    },
+    tradeInRefundAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    // Sums to exactly tradeInRefundAmount; empty unless SHOWROOM_PAYS.
+    tradeInRefundDetails: {
+      type: [tradeInSettlementDetailSchema],
+      default: [],
     },
 
     // ----------------------------------------------------------

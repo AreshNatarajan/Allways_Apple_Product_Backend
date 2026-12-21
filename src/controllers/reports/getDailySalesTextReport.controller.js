@@ -112,7 +112,7 @@ export const getDailySalesTextReportController = async (req, res) => {
       saleDate: { $gte: monthStart, $lte: dayEnd },
     })
       .select(
-        "saleNumber saleDate createdAt items.productId items.productName items.isSerialized items.productSerialId items.batchId items.quantity totalAmount paymentDetails.amount paymentDetails.paymentMethod paymentStatus paidAmount pendingAmount tradeInCreditApplied tradeInTotalValue",
+        "saleNumber saleDate createdAt items.productId items.productName items.isSerialized items.productSerialId items.batchId items.quantity totalAmount paymentDetails.amount paymentDetails.paymentMethod paymentStatus paidAmount pendingAmount tradeInCreditApplied tradeInTotalValue tradeInRefundAmount",
       )
       .lean();
 
@@ -164,6 +164,8 @@ export const getDailySalesTextReportController = async (req, res) => {
         .filter((p) => Number(p.amount) > 0)
         .map((p) => ({ method: p.paymentMethod, amount: Number(p.amount) || 0 })),
       tradeInCredit: (Number(s.tradeInTotalValue) || 0) + (Number(s.tradeInCreditApplied) || 0),
+      // Sale Create Exchange: the showroom paid the customer this difference.
+      exchangeRefund: Number(s.tradeInRefundAmount) || 0,
     }));
 
     return successResponse(res, "Daily sales report retrieved successfully", {

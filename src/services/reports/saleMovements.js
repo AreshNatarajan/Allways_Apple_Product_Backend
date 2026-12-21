@@ -12,6 +12,8 @@
 //   SALE_RETURN_REFUND   SaleReturn.refundDetails[]             OUT
 //   EXCHANGE_SETTLEMENT  SaleExchange.settlementDetails[]       IN when CUSTOMER_PAYS, OUT when COMPANY_REFUNDS
 //   TRADE_IN_SETTLEMENT  SaleTradeIn.settlementDetails[]        OUT (company refund only)
+//   SALE_EXCHANGE_REFUND Sale.tradeInRefundDetails[]            OUT (Sale Create Exchange,
+//                        showroom paid the customer the difference)
 
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
@@ -36,6 +38,9 @@ export const movementsFromExchange = (doc) => {
   if (!direction) return [];
   return (doc.settlementDetails || []).map((p) => entry(direction, "EXCHANGE_SETTLEMENT", p.method, p.amount, p.date, p.notes));
 };
+
+export const movementsFromSaleExchangeRefund = (refundDetails) =>
+  (refundDetails || []).map((p) => entry("OUT", "SALE_EXCHANGE_REFUND", p.method, p.amount, p.date, p.notes));
 
 export const movementsFromTradeIn = (doc) =>
   (doc?.settlementDetails || []).map((p) => entry("OUT", "TRADE_IN_SETTLEMENT", p.method, p.amount, p.date, p.notes));
