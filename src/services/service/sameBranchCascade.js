@@ -1,6 +1,6 @@
 // services/service/sameBranchCascade.js
 import ServiceHistory from "../../models/ServiceHistory.modal.js";
-import { releaseInventoryHold } from "./releaseInventoryHold.js";
+import { releaseInventoryHold, describeUnrepairedRelease } from "./releaseInventoryHold.js";
 
 // When a Service's origin branch IS the Service branch (e.g. the
 // Service branch itself creates a ticket, or handles a Chennai-direct-
@@ -87,21 +87,25 @@ export const cascadeReturnIfSameBranch = async (service, user, session) => {
   service.originalBranchReceivedBy = user._id;
   service.originalBranchReceivedByName = user.name;
   service.originalBranchReceivedAt = new Date();
+
+  // Same release-on-arrival rule as the manual ORIGINAL_BRANCH_RECEIVE
+  // action, cascade or not: AVAILABLE, or DAMAGED for an UNABLE_TO_REPAIR
+  // ticket unless MAKE_AVAILABLE was confirmed (releaseInventoryHold.js).
+  // Runs before the save below, so a default decision it records on the
+  // ticket is saved with it, and its result goes into the history entry.
+  const released = await releaseInventoryHold(service, user, session);
   await service.save({ session });
+  const receivedNote = "Service branch is the origin branch - received automatically, nothing to physically ship";
   await ServiceHistory.logHistory({
     service,
     action: "ORIGINAL_BRANCH_RECEIVED",
     fromStatus: "SENT_TO_ORIGINAL_BRANCH",
     toStatus: "ORIGINAL_BRANCH_RECEIVED",
     branchId: service.originBranchId,
-    notes: "Service branch is the origin branch - received automatically, nothing to physically ship",
+    notes: released?.stockDecision ? `${receivedNote} | ${describeUnrepairedRelease(released)}` : receivedNote,
+    stockDecision: released?.stockDecision || null,
     performedBy: user._id,
     performedByName: user.name,
     session,
   });
-
-  // Same release-on-arrival rule as the manual ORIGINAL_BRANCH_RECEIVE
-  // action - INVENTORY units must be freed back to AVAILABLE the moment
-  // the service reaches this status, cascade or not.
-  await releaseInventoryHold(service, user, session);
 };

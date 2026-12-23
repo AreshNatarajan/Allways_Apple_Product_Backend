@@ -8,6 +8,8 @@
     "dev": "nodemon src/server.js",
     "test:serial-repurchase": "node --test tests/serialRepurchase.regression.mjs",
     "test:batch-barcode-scan": "node --test tests/batchBarcodeScanBranch.regression.mjs",
+    "test:purchase-edit-lock": "node --test tests/purchaseEditSerialLock.regression.mjs",
+    "test:service-unrepaired-release": "node --test tests/serviceUnrepairedRelease.regression.mjs",
     "test:sale-batch-entry": "node --test tests/saleBatchEntry.regression.mjs",
     "test:sale-exchange-settlement": "node --test tests/saleExchangeSettlement.regression.mjs",
     "test:sale-price-above-list": "node --test tests/salePriceAboveList.regression.mjs",

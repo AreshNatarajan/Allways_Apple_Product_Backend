@@ -75,6 +75,14 @@ const serviceHistorySchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    // UNABLE_TO_REPAIR INVENTORY tickets only: the stock decision, on the
+    // VENDOR_RETURNED entry (as chosen) and on the ORIGINAL_BRANCH_RECEIVED
+    // entry (as applied to the unit(s)).
+    stockDecision: {
+      type: String,
+      enum: ["KEEP_UNAVAILABLE", "MAKE_AVAILABLE", null],
+      default: null,
+    },
     performedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -107,6 +115,7 @@ serviceHistorySchema.statics.logHistory = async function ({
   branchId = null,
   serviceVendorId = null,
   notes = "",
+  stockDecision = null,
   performedBy,
   performedByName,
   session,
@@ -122,6 +131,7 @@ serviceHistorySchema.statics.logHistory = async function ({
         branchId,
         serviceVendorId,
         notes,
+        stockDecision,
         performedBy,
         performedByName,
       },

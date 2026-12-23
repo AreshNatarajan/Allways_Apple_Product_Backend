@@ -27,7 +27,24 @@ import { purchaseBelongsToBranch } from "../../services/purchase/transferredInPu
 // stock, untouched) are the only states a correction is allowed from.
 // RETURNED_TO_VENDOR: a vendor-returned unit (and every record superseded by a
 // repurchase) is history - its serial, product and price can no longer change.
-const SERIAL_LOCKED_STATUSES = ["SOLD", "IN_TRANSIT", "RESERVED", "DAMAGED", "MISSING", "RETURNED_TO_VENDOR"];
+// IN_SERVICE: held by an open Service ticket (createService.controller.js) -
+// the ticket and its SERVICE_HOLD movement point at this exact unit, so its
+// product/serial/price stay fixed until the ticket releases it.
+// Description/notes/photos/MDM/iCloud (the per-serial cascade further down)
+// stay editable in every status.
+// Mirrored by LOCKED_STATUSES in the frontend's SerializedItemsEditTable.jsx.
+const SERIAL_LOCKED_STATUSES = ["SOLD", "IN_TRANSIT", "RESERVED", "DAMAGED", "MISSING", "RETURNED_TO_VENDOR", "IN_SERVICE"];
+
+// Why a locked unit can't be corrected - the error keeps "(status: X)".
+const SERIAL_LOCK_REASONS = {
+    SOLD: "has already been sold",
+    IN_TRANSIT: "is in transit to another branch",
+    RESERVED: "is packed for an outbound transfer",
+    DAMAGED: "is marked as damaged",
+    MISSING: "is marked as missing",
+    RETURNED_TO_VENDOR: "was returned to the vendor",
+    IN_SERVICE: "is held by an open service ticket",
+};
 
 // ============================================================
 // Purchase Edit. Vendor/date/reference/notes/payment/invoice are
@@ -354,8 +371,9 @@ export const updatePurchaseController = async (req, res) => {
             if (!serial) continue;
 
             if (SERIAL_LOCKED_STATUSES.includes(serial.status)) {
+                const reason = SERIAL_LOCK_REASONS[serial.status] || "has already moved";
                 throw buildValidationError(
-                    `Serial ${serial.serialNumber} has already moved (status: ${serial.status}) and can no longer be reassigned.`
+                    `Serial ${serial.serialNumber} ${reason} (status: ${serial.status}) - its product, serial number and prices can no longer be corrected.`
                 );
             }
 
