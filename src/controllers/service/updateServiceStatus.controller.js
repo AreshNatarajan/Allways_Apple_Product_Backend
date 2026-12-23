@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 import Service from "../../models/Service.modal.js";
 import ServiceHistory from "../../models/ServiceHistory.modal.js";
 import ServiceVendor from "../../models/ServiceVendor.modal.js";
-import { releaseInventoryHold } from "../../services/service/releaseInventoryHold.js";
+import { releaseInventoryHold, describeUnrepairedRelease } from "../../services/service/releaseInventoryHold.js";
 import { cascadeReturnIfSameBranch } from "../../services/service/sameBranchCascade.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 
@@ -22,10 +22,14 @@ import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 //   ALLOCATE_VENDOR          - service branch     SERVICE_BRANCH_RECEIVED -> VENDOR_ALLOCATED (needs serviceVendorId)
 //   START_PROCESSING         - service branch     VENDOR_ALLOCATED -> VENDOR_PROCESSING
 //   VENDOR_RETURN            - service branch     VENDOR_PROCESSING -> VENDOR_RETURNED
+//                              (INVENTORY + UNABLE_TO_REPAIR: also the stock decision - KEEP_UNAVAILABLE by
+//                              default, MAKE_AVAILABLE only with confirmMakeAvailable: true)
 //   MARK_FINISHED            - service branch     VENDOR_RETURNED -> FINISHED
 //   SEND_TO_ORIGINAL_BRANCH  - service branch     FINISHED -> SENT_TO_ORIGINAL_BRANCH
 //   ORIGINAL_BRANCH_RECEIVE  - origin branch       SENT_TO_ORIGINAL_BRANCH -> ORIGINAL_BRANCH_RECEIVED
-//                              (terminal for serviceType=INVENTORY - releases the held ProductSerial back to AVAILABLE)
+//                              (terminal for serviceType=INVENTORY - releases the held ProductSerial: back to
+//                              AVAILABLE, or DAMAGED for UNABLE_TO_REPAIR unless MAKE_AVAILABLE was confirmed -
+//                              see services/service/releaseInventoryHold.js)
 //   CUSTOMER_RECEIVE         - origin branch       ORIGINAL_BRANCH_RECEIVED -> SERVICE_COMPLETED
 //                              (NEW_CUSTOMER/OUT_CUSTOMER only - see Service.modal.js's status-enum comment)
 //   CANCEL                   - origin branch       -> CANCELLED, reason required. Only while the item
@@ -45,7 +49,7 @@ export const updateServiceStatusController = async (req, res) => {
 
   try {
     const { id } = req.params;
-    const { action, notes, serviceVendorId, repairOutcome } = req.body;
+    const { action, notes, serviceVendorId, repairOutcome, unrepairedStockDecision, confirmMakeAvailable } = req.body;
     const user = req.user;
 
     if (!mongoose.Types.ObjectId.isValid(id)) return rollback("Invalid service id", 400);
@@ -83,6 +87,9 @@ export const updateServiceStatusController = async (req, res) => {
     let historyAction = "";
     let historyBranchId = null;
     let historyServiceVendorId = null;
+    // Set only where an entry needs more than the default note below.
+    let historyNotes = null;
+    let historyStockDecision = null;
 
     try {
       if (action === "SEND_TO_SERVICE_BRANCH") {
@@ -148,6 +155,26 @@ export const updateServiceStatusController = async (req, res) => {
         if (repairOutcome === "UNABLE_TO_REPAIR" && !notes?.trim()) {
           throw { message: "A reason is required when the item could not be repaired", statusCode: 400 };
         }
+
+        // INVENTORY + UNABLE_TO_REPAIR: what happens to the unit(s) at the
+        // origin branch (releaseInventoryHold.js). KEEP_UNAVAILABLE (-> DAMAGED)
+        // is the default; MAKE_AVAILABLE only with the explicit confirmation.
+        // Any user who may record the outcome may choose either. Ignored for
+        // REPAIRED and for customer tickets, which keep their behaviour.
+        let stockDecision = null;
+        if (service.serviceType === "INVENTORY" && repairOutcome === "UNABLE_TO_REPAIR") {
+          stockDecision = unrepairedStockDecision ?? "KEEP_UNAVAILABLE";
+          if (!["KEEP_UNAVAILABLE", "MAKE_AVAILABLE"].includes(stockDecision)) {
+            throw { message: "unrepairedStockDecision must be KEEP_UNAVAILABLE or MAKE_AVAILABLE", statusCode: 400 };
+          }
+          if (stockDecision === "MAKE_AVAILABLE" && confirmMakeAvailable !== true) {
+            throw {
+              message: "Making an unrepaired device available needs confirmation that it has been inspected and is safe and suitable for sale",
+              statusCode: 400,
+            };
+          }
+        }
+
         toStatus = "VENDOR_RETURNED";
         historyAction = "VENDOR_RETURNED";
         historyBranchId = service.serviceBranchId;
@@ -157,6 +184,20 @@ export const updateServiceStatusController = async (req, res) => {
         service.vendorReturnedBy = user._id;
         service.vendorReturnedByName = user.name;
         service.vendorReturnedAt = new Date();
+
+        if (stockDecision) {
+          service.unrepairedStockDecision = stockDecision;
+          service.unrepairedStockDecisionBy = user._id;
+          service.unrepairedStockDecisionByName = user.name;
+          service.unrepairedStockDecisionAt = new Date();
+          service.unrepairedStockDecisionConfirmed = stockDecision === "MAKE_AVAILABLE";
+          historyStockDecision = stockDecision;
+          historyNotes =
+            `Unable to repair: ${notes.trim()} | Stock decision: ` +
+            (stockDecision === "MAKE_AVAILABLE"
+              ? `Make Available - ${user.name} confirmed the device has been inspected and is safe and suitable for sale; the unit(s) return to AVAILABLE stock when received at the origin branch`
+              : "Keep Unavailable - the unit(s) will be marked DAMAGED (not for sale) when received at the origin branch");
+        }
       } else if (action === "MARK_FINISHED") {
         requireServiceBranch();
         requirePermissionGrant();
@@ -188,11 +229,15 @@ export const updateServiceStatusController = async (req, res) => {
         service.originalBranchReceivedByName = user.name;
         service.originalBranchReceivedAt = new Date();
 
-        // INVENTORY has no customer at the end - the unit(s) are
-        // simply back in stock, so this is its terminal transition.
-        // Release the hold on every item row: IN_SERVICE -> AVAILABLE,
-        // plus an offsetting SERVICE_RELEASE ledger entry per unit.
-        await releaseInventoryHold(service, user, session);
+        // INVENTORY has no customer at the end, so this is its terminal
+        // transition. Release the hold on every item row - AVAILABLE (plus
+        // an offsetting SERVICE_RELEASE), or DAMAGED for an UNABLE_TO_REPAIR
+        // ticket unless MAKE_AVAILABLE was confirmed (releaseInventoryHold.js).
+        const released = await releaseInventoryHold(service, user, session);
+        if (released?.stockDecision) {
+          historyStockDecision = released.stockDecision;
+          historyNotes = `${notes?.trim() || `Service original branch received by ${user.name}`} | ${describeUnrepairedRelease(released)}`;
+        }
       } else if (action === "CUSTOMER_RECEIVE") {
         requireOriginBranch();
         requirePermissionGrant();
@@ -255,10 +300,12 @@ export const updateServiceStatusController = async (req, res) => {
       branchId: historyBranchId,
       serviceVendorId: historyServiceVendorId,
       notes:
-        (action === "CANCEL" ? `Cancelled by ${user.name}: ${notes.trim()}` : notes?.trim()) ||
-        (action === "VENDOR_RETURN"
-          ? `Vendor returned item(s) - ${repairOutcome === "REPAIRED" ? "repaired" : "unable to repair"}, by ${user.name}`
-          : `Service ${historyAction.toLowerCase().replace(/_/g, " ")} by ${user.name}`),
+        historyNotes ??
+        ((action === "CANCEL" ? `Cancelled by ${user.name}: ${notes.trim()}` : notes?.trim()) ||
+          (action === "VENDOR_RETURN"
+            ? `Vendor returned item(s) - ${repairOutcome === "REPAIRED" ? "repaired" : "unable to repair"}, by ${user.name}`
+            : `Service ${historyAction.toLowerCase().replace(/_/g, " ")} by ${user.name}`)),
+      stockDecision: historyStockDecision,
       performedBy: user._id,
       performedByName: user.name,
       session,
