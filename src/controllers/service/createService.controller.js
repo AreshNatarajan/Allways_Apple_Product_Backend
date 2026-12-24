@@ -13,6 +13,7 @@ import { getOrCreateGstConfig } from "../../services/gstConfig/getOrCreateGstCon
 import { recordStockMovement } from "../../services/purchase/recordStockMovement.js";
 import { cascadeIntakeIfSameBranch } from "../../services/service/sameBranchCascade.js";
 import { normalizeLegacyServiceItems } from "../../services/service/normalizeLegacyServiceItems.js";
+import { sanitizeServiceItemImages } from "../../services/service/serviceImageKeys.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -324,13 +325,21 @@ export const createServiceController = async (req, res) => {
           }
         }
 
+        // SVC-003: only photos uploaded through this server's own service
+        // photo upload are accepted - never an arbitrary url/key.
+        const imageCheck = sanitizeServiceItemImages(row.images, `${rowLabel} (${product.name})`);
+        if (imageCheck.error) {
+          errors.push(imageCheck.error);
+          continue;
+        }
+
         processedItems.push({
           productId: row.productId,
           productName: product.name,
           productSerialId: null,
           serialNumberText: serialText,
           description: { main: row.description?.main?.trim() || "", second: row.description?.second?.trim() || "" },
-          images: Array.isArray(row.images) ? row.images.filter((img) => img?.url && img?.key) : [],
+          images: imageCheck.images,
           issueDescription: row.issueDescription?.trim() || "",
           acquisitionSource: "CUSTOMER_INTAKE",
           acquisitionPurchaseId: null,
@@ -341,6 +350,20 @@ export const createServiceController = async (req, res) => {
 
     if (errors.length > 0) {
       return rollback(errors.join("\n"), 400);
+    }
+
+    // SVC-003: a photo belongs to exactly one item of one ticket. The same
+    // key on two rows, or a key already saved on another ticket, would let
+    // one ticket show (and later delete) another ticket's photo.
+    const imageKeys = processedItems.flatMap((it) => (it.images || []).map((img) => img.key));
+    if (new Set(imageKeys).size !== imageKeys.length) {
+      return rollback("The same photo is attached to more than one item - upload it separately for each item", 400);
+    }
+    if (imageKeys.length > 0) {
+      const owner = await Service.findOne({ "items.images.key": { $in: imageKeys } }).select("serviceNumber").session(session).lean();
+      if (owner) {
+        return rollback(`A photo on this ticket already belongs to service ${owner.serviceNumber} - upload it again for this ticket`, 400);
+      }
     }
 
     // ============================================================
