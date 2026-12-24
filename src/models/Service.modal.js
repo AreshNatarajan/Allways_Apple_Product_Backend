@@ -208,6 +208,40 @@ const serviceSchema = new mongoose.Schema(
       trim: true,
     },
 
+    // INVENTORY + UNABLE_TO_REPAIR only - what happens to the unit(s) when
+    // they reach the origin branch (services/service/releaseInventoryHold.js).
+    // Chosen by the Service branch at VENDOR_RETURN:
+    //   KEEP_UNAVAILABLE - the default: the unit becomes DAMAGED (not sellable)
+    //   MAKE_AVAILABLE   - only with the explicit "inspected, safe and suitable
+    //                      for sale" confirmation: the unit goes back to AVAILABLE
+    // null on every other ticket. An UNABLE_TO_REPAIR ticket that reaches the
+    // origin branch with no decision (marked before this field existed) is
+    // released as KEEP_UNAVAILABLE, and that default is recorded here.
+    unrepairedStockDecision: {
+      type: String,
+      enum: ["KEEP_UNAVAILABLE", "MAKE_AVAILABLE", null],
+      default: null,
+    },
+    unrepairedStockDecisionBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    unrepairedStockDecisionByName: {
+      type: String,
+      default: "",
+    },
+    unrepairedStockDecisionAt: {
+      type: Date,
+      default: null,
+    },
+    // True only for MAKE_AVAILABLE, when the deciding user ticked the
+    // "inspected, safe and suitable for sale" confirmation.
+    unrepairedStockDecisionConfirmed: {
+      type: Boolean,
+      default: false,
+    },
+
     notes: {
       type: String,
       default: "",
