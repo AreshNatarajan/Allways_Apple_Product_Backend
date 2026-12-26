@@ -1,5 +1,6 @@
 // models/Service.modal.js
 import mongoose from "mongoose";
+import { SERVICE_ROUTES } from "../services/service/serviceRoute.js";
 
 // Service is NOT Transfer. A product can physically move Origin Branch
 // -> Service Branch (Chennai) -> Service Vendor -> Service Branch ->
@@ -168,15 +169,30 @@ const serviceSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    // The branch that runs the vendor workflow. The central Service branch
+    // (pre-assigned at creation when one is configured), or the origin
+    // branch itself for Own Service. null only while a ticket created
+    // without a central branch is still PENDING (createService.controller.js).
     serviceBranchId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Branch",
-      required: true,
+      default: null,
     },
     serviceBranchName: {
       type: String,
-      required: true,
+      default: "",
     },
+
+    // Own Branch Service - PENDING / SERVICE_BRANCH / OWN_BRANCH, see
+    // services/service/serviceRoute.js. No default on purpose: a ticket
+    // saved before this field existed must keep reading as SERVICE_BRANCH.
+    serviceRoute: {
+      type: String,
+      enum: SERVICE_ROUTES,
+    },
+    serviceRouteSetBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    serviceRouteSetByName: { type: String, default: null },
+    serviceRouteSetAt: { type: Date, default: null },
 
     serviceVendorId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -322,6 +338,7 @@ serviceSchema.set("toObject", { virtuals: true });
 
 serviceSchema.index({ originBranchId: 1, status: 1 });
 serviceSchema.index({ serviceBranchId: 1, status: 1 });
+serviceSchema.index({ serviceRoute: 1, status: 1 });
 serviceSchema.index({ serviceVendorId: 1 });
 serviceSchema.index({ status: 1, createdAt: -1 });
 serviceSchema.index({ serviceType: 1, createdAt: -1 });

@@ -16,31 +16,19 @@ import { releaseInventoryHold, describeUnrepairedRelease } from "./releaseInvent
 // This intentionally departs from "do not skip statuses" only in the
 // sense that no separate button-click is required per hop - every
 // status in the lifecycle is still entered and still recorded.
+//
+// Own Branch Service (serviceRoute OWN_BRANCH) uses exactly this: the
+// origin branch becomes the ticket's service branch, so both shipping
+// pairs complete automatically and only the history wording differs.
+// A ticket still PENDING without a central branch has no serviceBranchId
+// yet - it is never "same branch" and nothing cascades.
 
-// CUSTOMER_RECEIVED -> SENT_TO_SERVICE_BRANCH -> SERVICE_BRANCH_RECEIVED,
-// run immediately after a Service is created, so origin===service-branch
-// tickets land straight on SERVICE_BRANCH_RECEIVED - ready for
-// ALLOCATE_VENDOR right away.
-export const cascadeIntakeIfSameBranch = async (service, user, session) => {
-  if (service.originBranchId.toString() !== service.serviceBranchId.toString()) return;
+const isSameBranch = (service) =>
+  !!service.serviceBranchId && service.originBranchId.toString() === service.serviceBranchId.toString();
+const isOwnService = (service) => service.serviceRoute === "OWN_BRANCH";
 
-  service.status = "SENT_TO_SERVICE_BRANCH";
-  service.sentToServiceBranchBy = user._id;
-  service.sentToServiceBranchByName = user.name;
-  service.sentToServiceBranchAt = new Date();
-  await service.save({ session });
-  await ServiceHistory.logHistory({
-    service,
-    action: "SENT_TO_SERVICE_BRANCH",
-    fromStatus: "CUSTOMER_RECEIVED",
-    toStatus: "SENT_TO_SERVICE_BRANCH",
-    branchId: service.originBranchId,
-    notes: "Origin branch is the Service branch - sent automatically, nothing to physically ship",
-    performedBy: user._id,
-    performedByName: user.name,
-    session,
-  });
-
+// SENT_TO_SERVICE_BRANCH -> SERVICE_BRANCH_RECEIVED (the second intake hop).
+const autoReceiveAtServiceBranch = async (service, user, session) => {
   service.status = "SERVICE_BRANCH_RECEIVED";
   service.serviceBranchReceivedBy = user._id;
   service.serviceBranchReceivedByName = user.name;
@@ -52,11 +40,63 @@ export const cascadeIntakeIfSameBranch = async (service, user, session) => {
     fromStatus: "SENT_TO_SERVICE_BRANCH",
     toStatus: "SERVICE_BRANCH_RECEIVED",
     branchId: service.serviceBranchId,
-    notes: "Origin branch is the Service branch - received automatically, nothing to physically ship",
+    notes: isOwnService(service)
+      ? `Own Service - handled at ${service.originBranchName}, received automatically, nothing to physically ship`
+      : "Origin branch is the Service branch - received automatically, nothing to physically ship",
     performedBy: user._id,
     performedByName: user.name,
     session,
   });
+};
+
+// After SEND_TO_OWN_SERVICE (always) or SEND_TO_SERVICE_BRANCH (when the
+// central branch chosen at that moment is the origin itself): the ticket
+// is already SENT_TO_SERVICE_BRANCH, so only the receive hop remains -
+// it lands on SERVICE_BRANCH_RECEIVED, ready for ALLOCATE_VENDOR.
+export const cascadeReceiveIfSameBranch = async (service, user, session) => {
+  if (!isSameBranch(service) || service.status !== "SENT_TO_SERVICE_BRANCH") return;
+  await autoReceiveAtServiceBranch(service, user, session);
+};
+
+// CUSTOMER_RECEIVED -> SENT_TO_SERVICE_BRANCH -> SERVICE_BRANCH_RECEIVED,
+// run immediately after a Service is created, so origin===service-branch
+// tickets land straight on SERVICE_BRANCH_RECEIVED - ready for
+// ALLOCATE_VENDOR right away.
+//
+// Such a ticket (created AT the central Service branch) is created PENDING
+// like every other one, but there is no workflow to choose: the route
+// becomes SERVICE_BRANCH here, in the same transaction, and the first
+// history entry says so.
+export const cascadeIntakeIfSameBranch = async (service, user, session) => {
+  if (!isSameBranch(service)) return;
+
+  const routeSetHere = !service.serviceRoute || service.serviceRoute === "PENDING";
+  if (routeSetHere) {
+    service.serviceRoute = "SERVICE_BRANCH";
+    service.serviceRouteSetBy = user._id;
+    service.serviceRouteSetByName = user.name;
+    service.serviceRouteSetAt = new Date();
+  }
+  service.status = "SENT_TO_SERVICE_BRANCH";
+  service.sentToServiceBranchBy = user._id;
+  service.sentToServiceBranchByName = user.name;
+  service.sentToServiceBranchAt = new Date();
+  await service.save({ session });
+  await ServiceHistory.logHistory({
+    service,
+    action: "SENT_TO_SERVICE_BRANCH",
+    fromStatus: "CUSTOMER_RECEIVED",
+    toStatus: "SENT_TO_SERVICE_BRANCH",
+    branchId: service.originBranchId,
+    notes: routeSetHere
+      ? "Origin branch is the Service branch - route set to Service Branch automatically, sent automatically, nothing to physically ship"
+      : "Origin branch is the Service branch - sent automatically, nothing to physically ship",
+    performedBy: user._id,
+    performedByName: user.name,
+    session,
+  });
+
+  await autoReceiveAtServiceBranch(service, user, session);
 };
 
 // FINISHED -> SENT_TO_ORIGINAL_BRANCH -> ORIGINAL_BRANCH_RECEIVED, run
@@ -64,7 +104,8 @@ export const cascadeIntakeIfSameBranch = async (service, user, session) => {
 // ticket, landing on ORIGINAL_BRANCH_RECEIVED - ready for
 // CUSTOMER_RECEIVE (or already terminal for INVENTORY) right away.
 export const cascadeReturnIfSameBranch = async (service, user, session) => {
-  if (service.originBranchId.toString() !== service.serviceBranchId.toString()) return;
+  if (!isSameBranch(service)) return;
+  const own = isOwnService(service);
 
   service.status = "SENT_TO_ORIGINAL_BRANCH";
   service.sentToOriginalBranchBy = user._id;
@@ -77,7 +118,9 @@ export const cascadeReturnIfSameBranch = async (service, user, session) => {
     fromStatus: "FINISHED",
     toStatus: "SENT_TO_ORIGINAL_BRANCH",
     branchId: service.serviceBranchId,
-    notes: "Service branch is the origin branch - sent automatically, nothing to physically ship",
+    notes: own
+      ? "Own Service - already at the origin branch, sent back automatically, nothing to physically ship"
+      : "Service branch is the origin branch - sent automatically, nothing to physically ship",
     performedBy: user._id,
     performedByName: user.name,
     session,
@@ -95,7 +138,9 @@ export const cascadeReturnIfSameBranch = async (service, user, session) => {
   // ticket is saved with it, and its result goes into the history entry.
   const released = await releaseInventoryHold(service, user, session);
   await service.save({ session });
-  const receivedNote = "Service branch is the origin branch - received automatically, nothing to physically ship";
+  const receivedNote = own
+    ? "Own Service - received back at the origin branch automatically, nothing to physically ship"
+    : "Service branch is the origin branch - received automatically, nothing to physically ship";
   await ServiceHistory.logHistory({
     service,
     action: "ORIGINAL_BRANCH_RECEIVED",

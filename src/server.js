@@ -39,7 +39,8 @@ const allowedOrigins = [
     ...(process.env.INVOICE_APP_URL ? [process.env.INVOICE_APP_URL.replace(/\/+$/, "")] : []),
     // "https://shopping-frontend-c82v.onrender.com",
     "https://allways-apple-products-frontend.onrender.com",
-    "https://always-apple-products-shopping.onrender.com"
+    "https://always-apple-products-shopping.onrender.com",
+    "https://always-apple-products-e-commerce.onrender.com"
 ];
 
 app.use(cors({

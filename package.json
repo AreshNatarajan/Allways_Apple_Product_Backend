@@ -14,6 +14,7 @@
     "test:sale-exchange-settlement": "node --test tests/saleExchangeSettlement.regression.mjs",
     "test:sale-price-above-list": "node --test tests/salePriceAboveList.regression.mjs",
     "test:service-image-keys": "node --test tests/serviceImageKeys.regression.mjs",
+    "test:service-own-branch": "node --test tests/serviceOwnBranch.regression.mjs",
     "test:service-stats": "node --test tests/serviceListStats.test.mjs",
     "test:complimentary-pending-unit": "node --test tests/saleComplimentaryPending.unit.test.mjs",
     "test:complimentary-pending": "node --test tests/saleComplimentaryPending.regression.mjs",
