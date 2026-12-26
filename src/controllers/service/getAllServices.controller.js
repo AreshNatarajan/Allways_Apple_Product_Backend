@@ -5,6 +5,7 @@ import ProductSerial from "../../models/ProductSerial.modal.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 import { normalizeLegacyServiceItems } from "../../services/service/normalizeLegacyServiceItems.js";
 import { buildServiceStatsGroup, shapeServiceStats } from "../../services/service/serviceListStats.js";
+import { serviceRouteFilter } from "../../services/service/serviceRoute.js";
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -23,6 +24,7 @@ export const getAllServicesController = async (req, res) => {
     const {
       page = 1, limit = 10, search = "", status = "ALL", serviceType = "ALL",
       branchId, serviceVendorId, startDate, endDate,
+      serviceRoute = "ALL", // ALL | PENDING | SERVICE_BRANCH | OWN_BRANCH (Own Branch Service)
     } = req.query;
     const skip = (parseInt(page) - 1) * parseInt(limit);
 
@@ -37,6 +39,10 @@ export const getAllServicesController = async (req, res) => {
     }
 
     if (serviceType && serviceType !== "ALL") baseFilter.serviceType = serviceType;
+    // Route is part of baseFilter, so the summary cards follow it too.
+    // SERVICE_BRANCH includes tickets saved before routes existed.
+    const routeCondition = serviceRouteFilter(serviceRoute);
+    if (routeCondition) Object.assign(baseFilter, routeCondition);
     // ObjectId (not the raw string): find() would cast it either way, but
     // the stats aggregate's $match does not cast.
     if (serviceVendorId && mongoose.Types.ObjectId.isValid(serviceVendorId)) baseFilter.serviceVendorId = new mongoose.Types.ObjectId(serviceVendorId);

@@ -137,10 +137,12 @@ export const createServiceController = async (req, res) => {
     const { error: originError, branch: originBranch } = await resolveActiveBranch(originBranchId);
     if (originError) return rollback(`Origin branch: ${originError}`, 400);
 
+    // Own Branch Service (D5): a central Service branch is NOT required to
+    // create a ticket. When one is configured it is pre-assigned exactly as
+    // before; when none is, the ticket is still created and can go to Own
+    // Service - "Send to Service Branch" checks for a central branch at the
+    // moment it is chosen (updateServiceStatus.controller.js).
     const serviceBranch = await Branch.findOne({ isServiceBranch: true, isActive: true, isDeleted: false }).session(session);
-    if (!serviceBranch) {
-      return rollback("No central Service branch is configured. Ask a Super Admin to mark one branch as the Service branch.", 400);
-    }
 
     // ============================================================
     // CUSTOMER RESOLUTION
@@ -382,8 +384,13 @@ export const createServiceController = async (req, res) => {
           items: processedItems,
           originBranchId,
           originBranchName: originBranch.name,
-          serviceBranchId: serviceBranch._id,
-          serviceBranchName: serviceBranch.name,
+          serviceBranchId: serviceBranch ? serviceBranch._id : null,
+          serviceBranchName: serviceBranch ? serviceBranch.name : "",
+          // Every new ticket starts PENDING - waiting for "Send to Service
+          // Branch" / "Send to Own Service". A ticket created AT the central
+          // Service branch has nothing to choose: the same-branch cascade
+          // below sets it to SERVICE_BRANCH in this same transaction.
+          serviceRoute: "PENDING",
           status: "CUSTOMER_RECEIVED",
           notes: notes?.trim() || "",
           createdBy: user._id,

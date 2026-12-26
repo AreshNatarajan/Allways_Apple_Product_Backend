@@ -158,6 +158,7 @@ export const getServiceProductsController = async (req, res) => {
           customerMobile: { $ifNull: ["$customerSnapshot.mobile", ""] },
           originBranchName: 1,
           serviceBranchName: 1,
+          serviceRoute: 1,
           vendorName: { $ifNull: [{ $first: "$_vendor.name" }, ""] },
           inDate: "$createdAt",
           outDate: {

@@ -1,10 +1,11 @@
 // controllers/service/updateServiceStatus.controller.js
 import mongoose from "mongoose";
 import Service from "../../models/Service.modal.js";
+import Branch from "../../models/Branch.modal.js";
 import ServiceHistory from "../../models/ServiceHistory.modal.js";
 import ServiceVendor from "../../models/ServiceVendor.modal.js";
 import { releaseInventoryHold, describeUnrepairedRelease } from "../../services/service/releaseInventoryHold.js";
-import { cascadeReturnIfSameBranch } from "../../services/service/sameBranchCascade.js";
+import { cascadeReceiveIfSameBranch, cascadeReturnIfSameBranch } from "../../services/service/sameBranchCascade.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 
 // ============================================================
@@ -18,6 +19,14 @@ import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 //
 // Actions, in lifecycle order:
 //   SEND_TO_SERVICE_BRANCH   - origin branch     CUSTOMER_RECEIVED -> SENT_TO_SERVICE_BRANCH
+//                              (route PENDING -> SERVICE_BRANCH; the central Service branch is
+//                              checked now - it is optional when the ticket is created)
+//   SEND_TO_OWN_SERVICE      - origin branch     CUSTOMER_RECEIVED -> SENT_TO_SERVICE_BRANCH ->
+//                              SERVICE_BRANCH_RECEIVED (automatic). Own Branch Service: route
+//                              PENDING -> OWN_BRANCH and the origin branch becomes the ticket's
+//                              service branch, so it runs every service-side step below itself and
+//                              the shipping steps complete automatically (sameBranchCascade.js).
+//                              The route is chosen once - never switched afterwards.
 //   SERVICE_BRANCH_RECEIVE   - service branch     SENT_TO_SERVICE_BRANCH -> SERVICE_BRANCH_RECEIVED
 //   ALLOCATE_VENDOR          - service branch     SERVICE_BRANCH_RECEIVED -> VENDOR_ALLOCATED (needs serviceVendorId)
 //   START_PROCESSING         - service branch     VENDOR_ALLOCATED -> VENDOR_PROCESSING
@@ -59,7 +68,17 @@ export const updateServiceStatusController = async (req, res) => {
 
     const isSuperAdmin = user.role === "SUPER_ADMIN";
     const isOriginBranchUser = !!user.branchId && user.branchId.toString() === service.originBranchId.toString();
-    const isServiceBranchUser = !!user.branchId && user.branchId.toString() === service.serviceBranchId.toString();
+    // serviceBranchId is null while a ticket created without a central
+    // Service branch is still PENDING - nobody is its service branch yet.
+    const isServiceBranchUser = !!user.branchId && !!service.serviceBranchId && user.branchId.toString() === service.serviceBranchId.toString();
+    const isOwnService = service.serviceRoute === "OWN_BRANCH";
+
+    // An Own Service ticket is handled entirely at its origin branch. Any
+    // other service branch on it means the data was changed outside this
+    // workflow - refuse rather than act on it.
+    if (isOwnService && service.serviceBranchId?.toString() !== service.originBranchId.toString()) {
+      return rollback("This Own Service ticket's branch data is inconsistent - ask a Super Admin to check it", 409);
+    }
 
     const requireOriginBranch = () => {
       if (!isSuperAdmin && !isOriginBranchUser) {
@@ -81,6 +100,32 @@ export const updateServiceStatusController = async (req, res) => {
         throw { message: `Only ${expected} services can do this. Current: ${service.status}`, statusCode: 400 };
       }
     };
+    // The workflow is chosen once, at CUSTOMER_RECEIVED, while the route is
+    // PENDING - or on a ticket saved before routes existed (no serviceRoute)
+    // that has not been sent anywhere yet. Never switched afterwards: cancel
+    // and recreate instead.
+    const requireRouteChoice = () => {
+      requireStatus("CUSTOMER_RECEIVED");
+      if (service.serviceRoute && service.serviceRoute !== "PENDING") {
+        throw {
+          message: `This service is already routed to ${isOwnService ? "Own Service" : "the Service branch"} - the workflow can't be switched. Cancel and recreate it instead.`,
+          statusCode: 400,
+        };
+      }
+    };
+    const setRoute = (route) => {
+      service.serviceRoute = route;
+      service.serviceRouteSetBy = user._id;
+      service.serviceRouteSetByName = user.name;
+      service.serviceRouteSetAt = new Date();
+    };
+    // Own Service never ships anything: its shipping steps are completed
+    // automatically, so the manual ones are refused.
+    const refuseForOwnService = () => {
+      if (isOwnService) {
+        throw { message: "Own Service tickets stay at the origin branch - this shipping step is completed automatically", statusCode: 400 };
+      }
+    };
 
     let fromStatus = service.status;
     let toStatus = service.status;
@@ -95,16 +140,46 @@ export const updateServiceStatusController = async (req, res) => {
       if (action === "SEND_TO_SERVICE_BRANCH") {
         requireOriginBranch();
         requirePermissionGrant();
-        requireStatus("CUSTOMER_RECEIVED");
+        requireRouteChoice();
+        // The central Service branch is required only now, when it is
+        // chosen. A ticket created while one was configured keeps the
+        // branch it was given then (unchanged behaviour).
+        if (!service.serviceBranchId) {
+          const central = await Branch.findOne({ isServiceBranch: true, isActive: true, isDeleted: false }).session(session);
+          if (!central) {
+            throw {
+              message: "No central Service branch is configured. Ask a Super Admin to mark one branch as the Service branch, or use Send to Own Service.",
+              statusCode: 400,
+            };
+          }
+          service.serviceBranchId = central._id;
+          service.serviceBranchName = central.name;
+        }
+        setRoute("SERVICE_BRANCH");
         toStatus = "SENT_TO_SERVICE_BRANCH";
         historyAction = "SENT_TO_SERVICE_BRANCH";
         historyBranchId = service.originBranchId;
         service.sentToServiceBranchBy = user._id;
         service.sentToServiceBranchByName = user.name;
         service.sentToServiceBranchAt = new Date();
+      } else if (action === "SEND_TO_OWN_SERVICE") {
+        requireOriginBranch();
+        requirePermissionGrant();
+        requireRouteChoice();
+        setRoute("OWN_BRANCH");
+        service.serviceBranchId = service.originBranchId;
+        service.serviceBranchName = service.originBranchName;
+        toStatus = "SENT_TO_SERVICE_BRANCH";
+        historyAction = "SENT_TO_SERVICE_BRANCH";
+        historyBranchId = service.originBranchId;
+        historyNotes = `Own Service selected by ${user.name} - stays at ${service.originBranchName}, nothing shipped${notes?.trim() ? ` | ${notes.trim()}` : ""}`;
+        service.sentToServiceBranchBy = user._id;
+        service.sentToServiceBranchByName = user.name;
+        service.sentToServiceBranchAt = new Date();
       } else if (action === "SERVICE_BRANCH_RECEIVE") {
         requireServiceBranch();
         requirePermissionGrant();
+        refuseForOwnService();
         requireStatus("SENT_TO_SERVICE_BRANCH");
         toStatus = "SERVICE_BRANCH_RECEIVED";
         historyAction = "SERVICE_BRANCH_RECEIVED";
@@ -211,6 +286,7 @@ export const updateServiceStatusController = async (req, res) => {
       } else if (action === "SEND_TO_ORIGINAL_BRANCH") {
         requireServiceBranch();
         requirePermissionGrant();
+        refuseForOwnService();
         requireStatus("FINISHED");
         toStatus = "SENT_TO_ORIGINAL_BRANCH";
         historyAction = "SENT_TO_ORIGINAL_BRANCH";
@@ -221,6 +297,7 @@ export const updateServiceStatusController = async (req, res) => {
       } else if (action === "ORIGINAL_BRANCH_RECEIVE") {
         requireOriginBranch();
         requirePermissionGrant();
+        refuseForOwnService();
         requireStatus("SENT_TO_ORIGINAL_BRANCH");
         toStatus = "ORIGINAL_BRANCH_RECEIVED";
         historyAction = "ORIGINAL_BRANCH_RECEIVED";
@@ -254,7 +331,7 @@ export const updateServiceStatusController = async (req, res) => {
       } else if (action === "CANCEL") {
         requireOriginBranch();
         requirePermissionGrant();
-        const sameBranch = service.originBranchId.toString() === service.serviceBranchId.toString();
+        const sameBranch = !!service.serviceBranchId && service.originBranchId.toString() === service.serviceBranchId.toString();
         const cancellable = service.status === "CUSTOMER_RECEIVED" || (sameBranch && service.status === "SERVICE_BRANCH_RECEIVED");
         if (!cancellable) {
           throw {
@@ -278,7 +355,7 @@ export const updateServiceStatusController = async (req, res) => {
         await releaseInventoryHold(service, user, session);
       } else {
         throw {
-          message: `Invalid action: ${action}. Allowed: SEND_TO_SERVICE_BRANCH, SERVICE_BRANCH_RECEIVE, ALLOCATE_VENDOR, START_PROCESSING, VENDOR_RETURN, MARK_FINISHED, SEND_TO_ORIGINAL_BRANCH, ORIGINAL_BRANCH_RECEIVE, CUSTOMER_RECEIVE, CANCEL`,
+          message: `Invalid action: ${action}. Allowed: SEND_TO_SERVICE_BRANCH, SEND_TO_OWN_SERVICE, SERVICE_BRANCH_RECEIVE, ALLOCATE_VENDOR, START_PROCESSING, VENDOR_RETURN, MARK_FINISHED, SEND_TO_ORIGINAL_BRANCH, ORIGINAL_BRANCH_RECEIVE, CUSTOMER_RECEIVE, CANCEL`,
           statusCode: 400,
         };
       }
@@ -319,6 +396,12 @@ export const updateServiceStatusController = async (req, res) => {
     // separate manual click for a shipment that never happens.
     if (action === "MARK_FINISHED") {
       await cascadeReturnIfSameBranch(service, user, session);
+    }
+    // Own Service (always), or Send to Service Branch when the central
+    // branch chosen just now is the origin itself: nothing to ship, so the
+    // receive step completes automatically too (sameBranchCascade.js).
+    if (action === "SEND_TO_OWN_SERVICE" || action === "SEND_TO_SERVICE_BRANCH") {
+      await cascadeReceiveIfSameBranch(service, user, session);
     }
 
     await session.commitTransaction();
