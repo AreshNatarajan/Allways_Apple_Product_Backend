@@ -16,6 +16,25 @@ import mongoose from "mongoose";
 // oldItem/newItem both freeze their sellingPrice (and the rest of their
 // pricing/tax metadata) at exchange time, so a later change to the
 // product's live price can never retroactively alter exchange history.
+// Customer-specific special pricing on an exchanged unit (see
+// services/sale/customerSpecialPricing.js). Informational snapshot frozen
+// when the line is priced: the line's own sellingPrice / discount /
+// finalAmount / profit stay the money fields, and
+// specialDiscount + additionalDiscount === the line's discount.
+// Absent when the unit was not special-priced.
+const specialPricingLineSchema = new mongoose.Schema(
+  {
+    source: { type: String, enum: ["CUSTOMER_SPECIAL"], required: true },
+    listPrice: { type: Number, default: 0, min: 0 },
+    specialPrice: { type: Number, default: 0, min: 0 },
+    // Margin used for this line - Super Admin only in API output.
+    marginApplied: { type: Number, default: 0, min: 0 },
+    specialDiscount: { type: Number, default: 0, min: 0 },
+    additionalDiscount: { type: Number, default: 0, min: 0 },
+  },
+  { _id: false },
+);
+
 const exchangeItemSchema = new mongoose.Schema(
   {
     productId: {
@@ -112,6 +131,12 @@ const exchangeItemSchema = new mongoose.Schema(
       type: Number,
       default: 0,
       min: 0,
+    },
+
+    // Customer special pricing snapshot (services/sale/customerSpecialPricing.js).
+    pricing: {
+      type: specialPricingLineSchema,
+      default: undefined,
     },
 
     // Same shape as Sale.modal.js's saleItemSchema.complimentary -

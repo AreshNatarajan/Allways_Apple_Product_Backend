@@ -121,7 +121,7 @@ const getWaterfallTotals = async (match, adjustments = null) => {
   // totalDiscount rides along for the Discounts card only - it is never
   // part of the waterfall (Sales is already after discount).
   const [[agg], exchangeItcBySale] = await Promise.all([
-    Sale.aggregate([{ $match: match }, { $group: { _id: null, ...saleComponentsGroup, totalDiscount: { $sum: "$totalDiscount" } } }]),
+    Sale.aggregate([{ $match: match }, { $group: { _id: null, ...saleComponentsGroup, totalDiscount: { $sum: "$totalDiscount" }, totalSpecialDiscount: { $sum: { $ifNull: ["$totalSpecialDiscount", 0] } } } }]),
     fetchExchangeItcBySale(match),
   ]);
   // Input GST stored on lines sold from customer-exchange stock was never
@@ -132,6 +132,10 @@ const getWaterfallTotals = async (match, adjustments = null) => {
   return {
     ...totals,
     discount: round2(agg?.totalDiscount || 0),
+    // Customer special pricing part of `discount` (informational); the rest
+    // is additional discount. specialDiscount + additionalDiscount === discount.
+    specialDiscount: round2(agg?.totalSpecialDiscount || 0),
+    additionalDiscount: round2((agg?.totalDiscount || 0) - (agg?.totalSpecialDiscount || 0)),
     // Margins are of Original Sales (never negative) - not of net sales,
     // which a returns-only period would push to zero or below.
     profitBeforeTaxMarginPercent: totals.originalSales > 0 ? round2((totals.profitBeforeTax / totals.originalSales) * 100) : 0,
@@ -394,6 +398,7 @@ export const getSerializedUnitPL = async (match) => {
         purchasePrice: "$items.purchasePrice",
         sellingPrice: "$items.sellingPrice",
         discount: "$items.discount",
+        specialDiscount: { $ifNull: ["$items.pricing.specialDiscount", 0] },
         finalAmount: "$items.finalAmount",
         profitAfterGst: "$items.profitAfterGst",
         gstApplicable: "$items.gstApplicable",
@@ -635,6 +640,9 @@ export const getSerializedUnitPL = async (match) => {
     purchasePrice: round2(r.purchasePrice || 0),
     sellingPrice: round2(r.sellingPrice || 0),
     discount: round2(r.discount || 0),
+    // Customer special pricing split of `discount` (special + additional === discount).
+    specialDiscount: round2(Math.min(r.discount || 0, r.specialDiscount || 0)),
+    additionalDiscount: round2((r.discount || 0) - Math.min(r.discount || 0, r.specialDiscount || 0)),
     gstApplicable: !!r.gstApplicable,
     gstPercent: r.gstPercent || 0,
     gstAmount: round2(r.gstAmount || 0),
@@ -1099,6 +1107,9 @@ export const getProfitLossController = async (req, res) => {
     // of stock purchased (not product cost - see getActivityCounts).
     const metrics = {
       discounts: countWithChange(currentWaterfallTotals.discount, previousWaterfallTotals.discount),
+      // Breakdown of `discounts` (customer special pricing / additional).
+      specialDiscounts: countWithChange(currentWaterfallTotals.specialDiscount, previousWaterfallTotals.specialDiscount),
+      additionalDiscounts: countWithChange(currentWaterfallTotals.additionalDiscount, previousWaterfallTotals.additionalDiscount),
       purchases: countWithChange(currentCounts.purchaseAmount, previousCounts.purchaseAmount),
     };
 
@@ -1171,6 +1182,8 @@ export const getProfitLossController = async (req, res) => {
       salesProfit: currentWaterfallTotals.salesProfit,
       profitAdjustment: currentWaterfallTotals.profitAdjustment,
       discount: currentWaterfallTotals.discount,
+      specialDiscount: currentWaterfallTotals.specialDiscount,
+      additionalDiscount: currentWaterfallTotals.additionalDiscount,
     };
 
     // Returns & Adjustments detail for the selected period.

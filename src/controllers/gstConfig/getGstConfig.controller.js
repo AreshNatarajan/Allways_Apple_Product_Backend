@@ -10,10 +10,11 @@ import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 export const getGstConfigController = async (req, res) => {
     try {
         const config = await getOrCreateGstConfig();
-        return successResponse(res, "GST configuration retrieved successfully", {
-            ...config.toObject(),
-            supportedCurrencies: SUPPORTED_CURRENCIES,
-        });
+        const data = { ...config.toObject(), supportedCurrencies: SUPPORTED_CURRENCIES };
+        // Customer special pricing margins are Super Admin only - margin +
+        // special price would give away a unit's cost.
+        if (req.user?.role !== "SUPER_ADMIN") delete data.specialPricing;
+        return successResponse(res, "GST configuration retrieved successfully", data);
     } catch (error) {
         console.error("Get GST Config Error:", error);
         return errorResponse(res, error.message || "Failed to retrieve GST configuration", 500);

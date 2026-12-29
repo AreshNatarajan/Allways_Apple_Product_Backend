@@ -1,5 +1,6 @@
 // controllers/sale/getSaleExchanges.controller.js
 import mongoose from "mongoose";
+import { hideExchangeSpecialPricingMargins } from "../../services/sale/customerSpecialPricing.js";
 import SaleExchange from "../../models/SaleExchange.modal.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 
@@ -19,7 +20,9 @@ export const getSaleExchangesController = async (req, res) => {
             .populate("createdBy", "name email")
             .populate("reviewedBy", "name email");
 
-        return successResponse(res, "Sale exchanges fetched successfully", { exchanges });
+        // Customer special pricing margins are Super Admin only.
+        const data = exchanges.map((e) => hideExchangeSpecialPricingMargins(e.toObject(), req.user));
+        return successResponse(res, "Sale exchanges fetched successfully", { exchanges: data });
     } catch (error) {
         console.error("Get Sale Exchanges Error:", error);
         return errorResponse(res, "Failed to fetch sale exchanges", 500);
