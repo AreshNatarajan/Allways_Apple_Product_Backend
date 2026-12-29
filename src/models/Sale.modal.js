@@ -489,8 +489,6 @@ const salesSchema = new mongoose.Schema(
         {
           applied: { type: Boolean, default: false },
           customerId: { type: mongoose.Schema.Types.ObjectId, ref: "Customer", default: null },
-          // The global rule (CustomerPricingRule) the margin came from.
-          ruleId: { type: mongoose.Schema.Types.ObjectId, ref: "CustomerPricingRule", default: null },
           // Super Admin only in API output.
           marginApplied: { type: Number, default: 0, min: 0 },
           appliedAt: { type: Date, default: null },

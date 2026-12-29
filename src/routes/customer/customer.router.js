@@ -17,8 +17,8 @@ import { getCustomerForTablePagination } from "../../controllers/customer/getCus
 import onlySuperAdmin from "../../middleware/onlySuperAdmin.js";
 import {
   listCustomerSpecialPricingController,
-  addCustomerSpecialPricingController,
-  updateCustomerSpecialPricingController,
+  searchCustomerSpecialPricingController,
+  setCustomerSpecialPricingController,
 } from "../../controllers/customer/customerSpecialPricing.controller.js";
 
 // Customer is BRANCH-SCOPED (unlike Vendor, which is a global master).
@@ -70,8 +70,8 @@ router.get(
 // Customer special pricing - Super Admin only. Registered before the
 // "/:customerId" routes below so "special-pricing" is never read as an id.
 router.get("/special-pricing", authMiddleware, onlySuperAdmin, listCustomerSpecialPricingController);
-router.post("/special-pricing", authMiddleware, onlySuperAdmin, addCustomerSpecialPricingController);
-router.put("/special-pricing/rules/:ruleId", authMiddleware, onlySuperAdmin, updateCustomerSpecialPricingController);
+router.get("/special-pricing/search", authMiddleware, onlySuperAdmin, searchCustomerSpecialPricingController);
+router.put("/special-pricing/:customerId", authMiddleware, onlySuperAdmin, setCustomerSpecialPricingController);
 
 router.post(
   "/create",

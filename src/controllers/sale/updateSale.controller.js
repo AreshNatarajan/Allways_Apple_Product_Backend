@@ -16,7 +16,7 @@ import { recordStockMovement } from "../../services/purchase/recordStockMovement
 import { getOrCreateGstConfig } from "../../services/gstConfig/getOrCreateGstConfig.js";
 import { canAccessSaleBranch, OTHER_BRANCH_SALE_MESSAGE } from "../../services/sale/saleBranchAccess.js";
 import { computeTradeInSettlement } from "../../services/sale/tradeInSettlement.js";
-import { loadCustomerSpecialPricing } from "../../services/sale/customerPricingRule.service.js";
+import { loadCustomerSpecialPricing, FOREIGN_CUSTOMER_MESSAGE } from "../../services/sale/customerPricingRule.service.js";
 import {
     saleSnapshotMargin,
     isSpecialPricingEligibleSerial,
@@ -230,6 +230,9 @@ export const updateSaleController = async (req, res) => {
             const customer = await Customer.findOne({ _id: customerId, isDeleted: false }).session(session);
             if (!customer) throw buildValidationError("Customer not found");
             if (!customer.isActive) throw buildValidationError("This customer is deactivated and cannot be used for this sale");
+            // Customer records are branch-scoped: only a record of this
+            // sale's own branch can become its customer.
+            if (String(customer.branchId) !== String(sale.branchId)) throw buildValidationError(FOREIGN_CUSTOMER_MESSAGE);
 
             changes.push({
                 field: "customerId",
@@ -241,12 +244,12 @@ export const updateSaleController = async (req, res) => {
             // New / swapped-in lines now follow the new customer's current
             // special pricing rule (or none); existing lines keep theirs.
             const hadSpecialPricing = editSpecialMargin !== null;
-            // The new customer's GLOBAL rule (by its record's mobile number),
-            // only for a record of this sale's own branch.
+            // The new customer record's own special pricing - only for a
+            // record of this sale's own branch.
             const newPricing = await loadCustomerSpecialPricing({ customerId: customer._id, branchId: sale.branchId, gstConfig, session });
             editSpecialMargin = newPricing.margin;
             sale.specialPricing = editSpecialMargin !== null
-                ? { applied: true, customerId: customer._id, ruleId: newPricing.rule?._id || null, marginApplied: editSpecialMargin, appliedAt: new Date() }
+                ? { applied: true, customerId: customer._id, marginApplied: editSpecialMargin, appliedAt: new Date() }
                 : undefined;
             if (hadSpecialPricing !== (editSpecialMargin !== null)) {
                 changes.push({

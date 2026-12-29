@@ -17,7 +17,7 @@ import { generateDocumentNumber } from "../../services/documentNumber.service.js
 import { processTradeIn } from "../../services/sale/tradeInProcessor.service.js";
 import { computeTradeInSettlement, validateRefundSettlementDetails, SALE_CREATE_REFUND_MESSAGES } from "../../services/sale/tradeInSettlement.js";
 import { sanitizePendingFlags } from "../../services/sale/complimentaryPending.js";
-import { loadCustomerSpecialPricing } from "../../services/sale/customerPricingRule.service.js";
+import { loadCustomerSpecialPricing, checkCustomerBranch } from "../../services/sale/customerPricingRule.service.js";
 import {
     isSpecialPricingEligibleSerial,
     checkSpecialLine,
@@ -239,11 +239,10 @@ export const createSaleController = async (req, res) => {
         const gstConfig = await getOrCreateGstConfig({ session });
 
         // Customer special pricing (services/sale/customerSpecialPricing.js):
-        // the margin this customer gets right now, or null - from the GLOBAL
-        // rule for this branch's customer record's own mobile number, so the
-        // same customer gets the same margin at every branch. Read from the
-        // database here - nothing the client sends about it is trusted.
-        const { margin: specialMargin, rule: specialRule } = await loadCustomerSpecialPricing({ customerId, branchId, gstConfig, session });
+        // the margin this customer record gets right now, or null. Read from
+        // the database by customerId - the record must belong to this sale's
+        // branch; nothing the client sends about pricing is trusted.
+        const { margin: specialMargin } = await loadCustomerSpecialPricing({ customerId, branchId, gstConfig, session });
 
         // One physical unit can appear only once per sale. Tracked by the
         // DB serial _id (not the client-sent serialNumber text) so the same
@@ -677,6 +676,16 @@ export const createSaleController = async (req, res) => {
         calculatedTotalAmount = round2(calculatedTotalAmount);
 
         // ============================================================
+        // 4.4 CUSTOMER BRANCH - customer records are branch-scoped: the
+        // sale only takes a customer record of its own branch (never
+        // silently priced as a normal sale). Checked after the item checks
+        // so their errors keep their existing priority, and before the
+        // sale is written.
+        // ============================================================
+        const customerBranchError = await checkCustomerBranch({ customerId, branchId, session });
+        if (customerBranchError) return rollback(customerBranchError.message, customerBranchError.status);
+
+        // ============================================================
         // 4.5 TYPE 2 EXCHANGE (TRADE-IN) - optional, dynamic (any number
         // of items). totalExchangeValue is Σ purchasePrice (serialized)
         // + Σ purchasePrice×quantity (non-serialized) - deliberately
@@ -828,7 +837,7 @@ export const createSaleController = async (req, res) => {
                 totalDiscount: calculatedTotalDiscount,
                 totalSpecialDiscount: totalSpecialDiscountOf(saleItems),
                 ...(specialMargin !== null
-                    ? { specialPricing: { applied: true, customerId, ruleId: specialRule?._id || null, marginApplied: specialMargin, appliedAt: new Date() } }
+                    ? { specialPricing: { applied: true, customerId, marginApplied: specialMargin, appliedAt: new Date() } }
                     : {}),
                 totalGstAmount: calculatedTotalGstAmount,
                 totalPurchaseGstAmount: calculatedTotalPurchaseGstAmount,
