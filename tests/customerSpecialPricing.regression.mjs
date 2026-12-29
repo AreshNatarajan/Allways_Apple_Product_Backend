@@ -1,8 +1,7 @@
 // ============================================================
 // Regression test: customer-specific special pricing for serial products.
-// The rule is GLOBAL (CustomerPricingRule, keyed by the customer's
-// normalized mobile number): the same customer's record at any branch gets
-// the same rule; customer records stay branch-scoped and are never merged.
+// One special-pricing customer = one Customer record (_id); the rule is on
+// that record. No mobile-number identity, no cross-branch linking, no merge.
 //
 //   npm run test:customer-special-pricing
 //   (optional) set TEST_MONGO_URI=mongodb://127.0.0.1:27017
@@ -121,17 +120,8 @@ const sell = async (customer, serial, actual, { extra = {}, list = LIST, user = 
 };
 const counts = async () => ({ sales: await M.Sale.countDocuments({}), available: await M.ProductSerial.countDocuments({ status: "AVAILABLE" }) });
 const setSettings = (specialPricing) => call(ctl.updateGstConfig, seed.superAdmin, { body: { specialPricing } });
-// Global rule helpers (Super Admin).
-const ruleFor = (customer) => M.CustomerPricingRule.findOne({ mobileKey: ctl.normalizeMobileKey(customer.mobile) }).lean();
-const addRule = (customer, marginOverride = null) => call(ctl.addRule, seed.superAdmin, { body: { customerId: sid(customer._id), marginOverride } });
-const updateRule = async (customer, body) => {
-    const rule = await ruleFor(customer);
-    return call(ctl.updateRule, seed.superAdmin, { params: { ruleId: sid(rule?._id) }, body });
-};
-// isActive true = select the customer (creates / re-enables the rule);
-// anything else = change the existing rule.
-const setCustomer = (customer, { isActive, marginOverride = null }) =>
-    isActive === true ? addRule(customer, marginOverride) : updateRule(customer, { isActive, marginOverride });
+// Super Admin: select / change one customer record by its _id.
+const setCustomer = (customer, body) => call(ctl.setCustomerSpecial, seed.superAdmin, { params: { customerId: sid(customer._id) }, body });
 const editSale = (user, saleId, body) => call(ctl.updateSale, user, { params: { id: sid(saleId) }, body });
 const saleById = (id) => M.Sale.findById(id).lean();
 
@@ -172,7 +162,6 @@ before(async () => {
     for (const m of Object.values(M)) await m.createCollection().catch((e) => { if (e?.code !== 48) throw e; });
     await M.ProductSerial.createIndexes();
     await M.BatchStock.createIndexes();
-    await M.CustomerPricingRule.createIndexes(); // one rule per mobile number
 
     ctl = {
         createPurchase: (await imp("controllers/purchase/createPurchase.controller.js")).createPurchaseController,
@@ -185,10 +174,9 @@ before(async () => {
         quote: (await imp("controllers/sale/getSpecialPriceQuote.controller.js")).getSpecialPriceQuoteController,
         getGstConfig: (await imp("controllers/gstConfig/getGstConfig.controller.js")).getGstConfigController,
         updateGstConfig: (await imp("controllers/gstConfig/updateGstConfig.controller.js")).updateGstConfigController,
-        listRules: (await imp("controllers/customer/customerSpecialPricing.controller.js")).listCustomerSpecialPricingController,
-        addRule: (await imp("controllers/customer/customerSpecialPricing.controller.js")).addCustomerSpecialPricingController,
-        updateRule: (await imp("controllers/customer/customerSpecialPricing.controller.js")).updateCustomerSpecialPricingController,
-        normalizeMobileKey: (await imp("services/sale/customerSpecialPricing.js")).normalizeMobileKey,
+        listCustomerSpecial: (await imp("controllers/customer/customerSpecialPricing.controller.js")).listCustomerSpecialPricingController,
+        searchCustomerSpecial: (await imp("controllers/customer/customerSpecialPricing.controller.js")).searchCustomerSpecialPricingController,
+        setCustomerSpecial: (await imp("controllers/customer/customerSpecialPricing.controller.js")).setCustomerSpecialPricingController,
         profitLoss: (await imp("controllers/reports/getProfitLoss.controller.js")).getProfitLossController,
         onlySuperAdmin: (await imp("middleware/onlySuperAdmin.js")).default,
     };
@@ -242,21 +230,23 @@ test("1. settings: Super Admin sets the margin and the customers; enabling needs
     assert.equal((await setCustomer(seed.special, { isActive: true, marginOverride: -1 })).status, 400);
     const inactive = await setCustomer(seed.inactiveCust, { isActive: true });
     assert.equal(inactive.status, 400, "a deactivated customer can't be selected");
-    const noMobile = await addRule(seed.noMobile);
-    assert.equal(noMobile.status, 400, "no mobile number = no global identity");
-    assert.match(noMobile.message, /mobile number/);
-    // Selecting the same customer again re-uses its one rule.
-    await ok("customer A again", setCustomer(seed.special, { isActive: true, marginOverride: null }));
-    assert.equal(await M.CustomerPricingRule.countDocuments({ mobileKey: "9100000001" }), 1);
+    // Mobile number is optional contact information - not required.
+    await ok("customer F without a mobile", setCustomer(seed.noMobile, { isActive: true, marginOverride: null }));
+    assert.equal((await call(ctl.setCustomerSpecial, seed.superAdmin, { params: { customerId: "not-an-id" }, body: { isActive: true } })).status, 400);
 
-    const list = await ok("list", call(ctl.listRules, seed.superAdmin));
-    const byName = Object.fromEntries(list.data.rules.map((r) => [r.customerName, r]));
-    assert.deepEqual([byName["TEST Special A"].isActive, byName["TEST Special A"].marginOverride, byName["TEST Special A"].mobileKey], [true, null, "9100000001"]);
-    assert.equal(byName["TEST Override C"].marginOverride, 1500);
-    assert.deepEqual(byName["TEST Special A"].records.map((c) => c.branch?.name), ["TEST SPC Branch 1"]);
-    assert.ok(!byName["TEST Normal B"], "a customer without a rule is not listed");
-    const customerDoc = await M.Customer.findById(seed.special._id).lean();
-    assert.equal(customerDoc.specialPricing, undefined, "the customer record itself is not changed");
+    const list = await ok("list", call(ctl.listCustomerSpecial, seed.superAdmin));
+    const byName = Object.fromEntries(list.data.customers.map((c) => [c.name, c]));
+    assert.deepEqual([byName["TEST Special A"].specialPricing.isActive, byName["TEST Special A"].specialPricing.marginOverride], [true, null]);
+    assert.equal(byName["TEST Override C"].specialPricing.marginOverride, 1500);
+    assert.equal(byName["TEST Special A"].branch?.name, "TEST SPC Branch 1");
+    assert.equal(byName["TEST No Mobile F"].mobile, "");
+    assert.ok(!byName["TEST Normal B"], "a customer without special pricing is not listed");
+
+    // Super Admin search by name / details, any branch, with the branch name.
+    const found = await ok("search", call(ctl.searchCustomerSpecial, seed.superAdmin, { query: { search: "no mobile" } }));
+    assert.deepEqual(found.data.customers.map((c) => [c.name, c.branch?.name]), [["TEST No Mobile F", "TEST SPC Branch 1"]]);
+    const regexSafe = await ok("search with symbols", call(ctl.searchCustomerSpecial, seed.superAdmin, { query: { search: "(.*" } }));
+    assert.equal(regexSafe.data.customers.length, 0, "search text is matched literally");
 });
 
 test("2. normal customer: normal pricing, no special pricing snapshot", async () => {
@@ -509,7 +499,8 @@ test("18. permissions: settings and margins are Super Admin only; quote shows on
     assert.deepEqual([denied, nextCalled], [403, false], "settings routes refuse non-Super-Admin");
 
     const raw = await M.Customer.findById(seed.override._id).lean();
-    assert.equal(raw.specialPricing, undefined, "customer records (branch APIs) never carry the rule or its margin");
+    assert.equal(raw.specialPricing.marginOverride, undefined, "customer margin is hidden from every default customer query");
+    assert.equal(raw.specialPricing.isActive, true);
 
     const staffSale = await ok("staff sale", call(ctl.getSaleById, seed.staff1, { params: { id: sid(seed.sales.special._id) } }));
     assert.equal(staffSale.data.items[0].pricing.marginApplied, undefined);
@@ -524,74 +515,117 @@ test("18. permissions: settings and margins are Super Admin only; quote shows on
     assert.deepEqual(q.data.items[0], { productSerialId: sid(unit._id), eligible: true, listPrice: LIST, specialPrice: 62000 });
     const qNormal = await ok("quote normal", call(ctl.quote, seed.staff1, { body: { customerId: sid(seed.normal._id), serialIds: [sid(unit._id)] } }));
     assert.deepEqual([qNormal.data.applies, qNormal.data.items.length], [false, 0]);
-    const qOther = await ok("quote other branch", call(ctl.quote, seed.staff2, { body: { customerId: sid(seed.special._id), serialIds: [sid(unit._id)] } }));
-    assert.equal(qOther.data.items.length, 0, "another branch's units are never quoted");
+    const qOther = await call(ctl.quote, seed.staff2, { body: { customerId: sid(seed.special._id), serialIds: [sid(unit._id)] } });
+    assert.equal(qOther.status, 400, "another branch's customer is refused");
     const qSale = await ok("quote for a sale", call(ctl.quote, seed.staff1, { body: { saleId: sid(seed.sales.special._id), customerId: sid(seed.special._id), serialIds: [sid(unit._id)] } }));
     assert.equal(qSale.data.items[0].specialPrice, 61000, "an existing sale is quoted at its own snapshot margin");
     const qOtherSale = await call(ctl.quote, seed.staff2, { body: { saleId: sid(seed.sales.special._id), serialIds: [sid(unit._id)] } });
     assert.equal(qOtherSale.status, 403);
 });
 
-test("19. GLOBAL: the same customer's record at another branch gets the same rule; nothing is merged", async () => {
-    // Customer A and C also visit Branch 2 - their Branch 2 records (same
-    // number, different spelling) are separate records, never merged.
+test("19. per record: one Customer _id = one special customer; no mobile matching, no linking across branches", async () => {
+    // The same person's separate Branch 2 record, SAME mobile number - it is
+    // a different customer record and is NOT matched or linked.
     const mk2 = (name, mobile) => M.Customer.create({ branchId: seed.b2, name, mobile, createdBy: seed.admin2._id, createdByRole: "BRANCH_ADMIN" });
-    const a2 = await mk2("Special A (Coimbatore)", "919100000001");
-    const c2 = await mk2("Override C (Coimbatore)", "09100000003");
-    const stranger2 = await mk2("Unrelated G", "9100000099");
-
-    // Rule A uses the default (2000 now); rule C its own 1500 - same as Branch 1.
+    const a2 = await mk2("Special A (Coimbatore)", "9100000001");
     const u1 = await buySerial({ buyer: seed.admin2 });
-    const atB2 = (await sell(a2, u1, 62000, { user: seed.staff2 })).sale;
-    expectLine(atB2.items[0], { reference: LIST, discount: 7000, special: 7000, additional: 0, margin: 2000, specialPrice: 62000 }, "A at Branch 2");
-    assert.equal(sid(atB2.branchId), seed.b2);
-    assert.equal(sid(atB2.customerId), sid(a2._id), "the sale keeps its own branch record");
-    const ruleA = await ruleFor(seed.special);
-    assert.equal(sid(atB2.specialPricing.ruleId), sid(ruleA._id), "snapshot points to the one global rule");
+    const notSelected = (await sell(a2, u1, 62000, { user: seed.staff2 })).sale;
+    assert.equal(notSelected.items[0].pricing, undefined, "same mobile, different record: normal pricing");
+    assert.equal(notSelected.specialPricing, undefined);
 
+    // Selected separately, it gets its OWN rule (its own override here).
+    await ok("select A2 (1200)", setCustomer(a2, { isActive: true, marginOverride: 1200 }));
     const u2 = await buySerial({ buyer: seed.admin2 });
-    const cB2 = (await sell(c2, u2, 61500, { user: seed.staff2 })).sale;
-    expectLine(cB2.items[0], { reference: LIST, discount: 7500, special: 7500, additional: 0, margin: 1500, specialPrice: 61500 }, "C override at Branch 2");
+    const selected = (await sell(a2, u2, 61200, { user: seed.staff2 })).sale;
+    expectLine(selected.items[0], { reference: LIST, discount: 7800, special: 7800, additional: 0, margin: 1200, specialPrice: 61200 }, "A2 own margin");
+    assert.equal(sid(selected.customerId), sid(a2._id));
+    assert.equal(sid(selected.specialPricing.customerId), sid(a2._id));
+    // Branch 1 record A keeps the default margin - the two records are independent.
+    const u3 = await buySerial();
+    expectLine((await sell(seed.special, u3, 62000)).sale.items[0], { reference: LIST, discount: 7000, special: 7000, additional: 0, margin: 2000 }, "A at Branch 1 (default)");
 
-    // An unrelated Branch 2 customer gets normal pricing.
-    const u3 = await buySerial({ buyer: seed.admin2 });
-    const g = (await sell(stranger2, u3, 62000, { user: seed.staff2 })).sale;
-    assert.equal(g.items[0].pricing, undefined);
+    // A customer without a mobile number gets special pricing.
+    const u4 = await buySerial();
+    expectLine((await sell(seed.noMobile, u4, 62000)).sale.items[0], { reference: LIST, discount: 7000, special: 7000, additional: 0, margin: 2000 }, "no mobile");
 
-    // Quote at Branch 2 shows the same special price (prices only).
-    const u4 = await buySerial({ buyer: seed.admin2 });
-    const q = await ok("quote B2", call(ctl.quote, seed.staff2, { body: { customerId: sid(a2._id), serialIds: [sid(u4._id)] } }));
-    assert.deepEqual(q.data.items[0], { productSerialId: sid(u4._id), eligible: true, listPrice: LIST, specialPrice: 62000 });
-
-    // Another branch's customer record never unlocks special pricing here.
-    const foreign = await call(ctl.createSale, seed.staff2, { body: {
-        customerId: sid(seed.special._id), saleDate: new Date().toISOString(), notes: `spc-foreign-${RUN_ID}`, handledByUserId: sid(seed.staff2._id), selfie,
-        paymentDetails: [cash(62000)],
-        items: [{ productId: sid(seed.phone._id), isSerialized: true, productSerialId: sid(u4._id), serialNumber: u4.serialNumber, ...typedPrice(62000) }],
-    } });
-    if (foreign.status === 201) {
-        const fs2 = await M.Sale.findOne({ notes: `spc-foreign-${RUN_ID}` }).lean();
-        assert.equal(fs2.items[0].pricing, undefined, "Branch 1 record used at Branch 2: no special pricing");
-        assert.equal(fs2.specialPricing, undefined);
-    } else {
-        assert.ok(foreign.status >= 400 && foreign.status < 500, `foreign customer: ${foreign.message}`);
-    }
-    const qForeign = await ok("quote foreign", call(ctl.quote, seed.staff2, { body: { customerId: sid(seed.special._id), serialIds: [] } }));
-    assert.equal(qForeign.data.applies, false);
-
-    // Super Admin sees every branch record the rule matches; none were changed or merged.
-    const list = await ok("list", call(ctl.listRules, seed.superAdmin));
-    const ruleView = list.data.rules.find((r) => r.mobileKey === "9100000001");
-    assert.deepEqual(ruleView.records.map((c) => sid(c._id)).sort(), [sid(seed.special._id), sid(a2._id)].sort());
-    assert.equal(await M.Customer.countDocuments({ _id: { $in: [seed.special._id, a2._id] }, isDeleted: false }), 2);
-    assert.equal(sid((await M.Customer.findById(a2._id).lean()).branchId), seed.b2);
-
-    // Turning the rule off turns it off at every branch; old sales keep their snapshot.
-    await ok("A off", setCustomer(seed.special, { isActive: false, marginOverride: null }));
+    // Another branch's customer record is never accepted for pricing.
     const u5 = await buySerial({ buyer: seed.admin2 });
-    assert.equal((await sell(a2, u5, 62000, { user: seed.staff2 })).sale.items[0].pricing, undefined, "off at Branch 2");
-    const u6 = await buySerial();
-    assert.equal((await sell(seed.special, u6, 62000)).sale.items[0].pricing, undefined, "off at Branch 1");
-    assert.equal((await saleById(atB2._id)).items[0].pricing.specialDiscount, 7000, "history kept");
-    await ok("A on", setCustomer(seed.special, { isActive: true, marginOverride: null }));
+    const tag = `spc-foreign-${RUN_ID}`;
+    const foreign = await call(ctl.createSale, seed.staff2, { body: {
+        customerId: sid(seed.special._id), saleDate: new Date().toISOString(), notes: tag, handledByUserId: sid(seed.staff2._id), selfie,
+        paymentDetails: [cash(62000)],
+        items: [{ productId: sid(seed.phone._id), isSerialized: true, productSerialId: sid(u5._id), serialNumber: u5.serialNumber, ...typedPrice(62000) }],
+    } });
+    assert.equal(foreign.status, 400, "another branch's customer record is refused");
+    assert.match(foreign.message, /belongs to another branch/);
+    assert.equal(await M.Sale.countDocuments({ notes: tag }), 0, "no sale written");
+    assert.equal((await M.ProductSerial.findById(u5._id).lean()).status, "AVAILABLE");
+    const qForeign = await call(ctl.quote, seed.staff2, { body: { customerId: sid(seed.special._id), serialIds: [] } });
+    assert.equal(qForeign.status, 400, "quote refuses another branch's record");
+    const qOwn = await ok("quote own", call(ctl.quote, seed.staff2, { body: { customerId: sid(a2._id), serialIds: [] } }));
+    assert.equal(qOwn.data.applies, true);
+
+    // Nothing was merged or changed: both records still exist, own branch each.
+    const both = await M.Customer.find({ _id: { $in: [seed.special._id, a2._id] }, isDeleted: false }).lean();
+    assert.deepEqual(both.map((c) => sid(c.branchId)).sort(), [seed.b1, seed.b2].sort());
+
+    // Turning A2 off affects only A2; its earlier sale keeps its snapshot.
+    await ok("A2 off", setCustomer(a2, { isActive: false, marginOverride: 1200 }));
+    const u6 = await buySerial({ buyer: seed.admin2 });
+    assert.equal((await sell(a2, u6, 62000, { user: seed.staff2 })).sale.items[0].pricing, undefined, "A2 off");
+    const u7 = await buySerial();
+    assert.equal((await sell(seed.special, u7, 62000)).sale.items[0].pricing?.marginApplied, 2000, "A still on");
+    assert.equal((await saleById(selected._id)).items[0].pricing.specialDiscount, 7800, "history kept");
+});
+
+test("20. foreign-branch customer IDs are refused everywhere; own-branch sales unaffected", async () => {
+    const before = await counts();
+    const unit = await buySerial();
+    const base = { saleDate: new Date().toISOString(), handledByUserId: sid(seed.staff1._id), selfie, paymentDetails: [cash(62000)],
+        items: [{ productId: sid(seed.phone._id), isSerialized: true, productSerialId: sid(unit._id), serialNumber: unit.serialNumber, ...typedPrice(62000) }] };
+    const b2Customer = await M.Customer.create({ branchId: seed.b2, name: "TEST Branch 2 Only", mobile: "", createdBy: seed.admin2._id, createdByRole: "BRANCH_ADMIN" });
+
+    // Sale Create: another branch's record (selected for special pricing or not), unknown id, bad id.
+    await ok("select B2 customer", setCustomer(b2Customer, { isActive: true, marginOverride: null }));
+    const foreign = await call(ctl.createSale, seed.staff1, { body: { ...base, customerId: sid(b2Customer._id), notes: `spc-f1-${RUN_ID}` } });
+    assert.equal(foreign.status, 400);
+    assert.match(foreign.message, /belongs to another branch/);
+    const unknown = await call(ctl.createSale, seed.staff1, { body: { ...base, customerId: sid(new mongoose.Types.ObjectId()), notes: `spc-f2-${RUN_ID}` } });
+    assert.equal(unknown.status, 404);
+    const bad = await call(ctl.createSale, seed.staff1, { body: { ...base, customerId: "not-an-id", notes: `spc-f3-${RUN_ID}` } });
+    assert.equal(bad.status, 400);
+    assert.deepEqual({ sales: await M.Sale.countDocuments({}), available: await M.ProductSerial.countDocuments({ status: "AVAILABLE" }) },
+        { sales: before.sales, available: before.available + 1 }, "nothing written by the refused sales");
+
+    // Own-branch customer still sells normally with its special pricing.
+    const okSale = (await sell(seed.special, unit, 62000)).sale;
+    assert.equal(okSale.items[0].pricing.marginApplied, 2000);
+
+    // Sale Edit: changing to another branch's customer is refused; the sale is unchanged.
+    const editForeign = await editSale(seed.admin1, okSale._id, { customerId: sid(b2Customer._id) });
+    assert.equal(editForeign.status, 400);
+    assert.match(editForeign.message, /belongs to another branch/);
+    const unchanged = await saleById(okSale._id);
+    assert.equal(sid(unchanged.customerId), sid(seed.special._id));
+    assert.equal(unchanged.specialPricing.marginApplied, 2000);
+    // ...even for a Super Admin.
+    const saEdit = await editSale(seed.superAdmin, okSale._id, { customerId: sid(b2Customer._id) });
+    assert.equal(saEdit.status, 400);
+    // Changing to a customer of the sale's own branch still works.
+    await ok("edit to own-branch customer", editSale(seed.admin1, okSale._id, { customerId: sid(seed.normal._id) }));
+    assert.equal(sid((await saleById(okSale._id)).customerId), sid(seed.normal._id));
+
+    // Quote: another branch's customer refused, with or without a sale.
+    const unit2 = await buySerial();
+    const q1 = await call(ctl.quote, seed.staff1, { body: { customerId: sid(b2Customer._id), serialIds: [sid(unit2._id)] } });
+    assert.equal(q1.status, 400);
+    const q2 = await call(ctl.quote, seed.staff1, { body: { saleId: sid(okSale._id), customerId: sid(b2Customer._id), serialIds: [sid(unit2._id)] } });
+    assert.equal(q2.status, 400);
+    const q3 = await call(ctl.quote, seed.staff1, { body: { customerId: sid(new mongoose.Types.ObjectId()), serialIds: [] } });
+    assert.equal(q3.status, 404);
+    // Own-branch quotes unchanged.
+    const q4 = await ok("own quote", call(ctl.quote, seed.staff1, { body: { customerId: sid(seed.special._id), serialIds: [sid(unit2._id)] } }));
+    assert.equal(q4.data.items[0].specialPrice, 62000);
+    const q5 = await ok("own sale quote", call(ctl.quote, seed.staff1, { body: { saleId: sid(okSale._id), serialIds: [sid(unit2._id)] } }));
+    assert.equal(q5.status, 200);
 });

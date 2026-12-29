@@ -43,16 +43,10 @@ export const parseMarginInput = (raw, label = "Margin") => {
   return { value: n };
 };
 
-// ---------------------------------------------------------------------
-// Global customer identity: the normalized mobile number.
-// ---------------------------------------------------------------------
-// Customer records stay branch-scoped (one record per branch, never
-// merged). The special pricing rule is GLOBAL (CustomerPricingRule), keyed
-// by the customer's normalized mobile number, so the same person's record
-// at any branch - same number, any common format - gets the same rule.
-//   "9876543210", "+91 98765 43210", "919876543210", "09876543210"
-//   -> "9876543210"
-// Returns null when there is no usable number (fewer than 7 digits).
+// Mobile number normalization ("+91 98765 43210" -> "9876543210"). NOT
+// used by special pricing - a special-pricing customer is identified by its
+// Customer record _id only. Kept for investigations/
+// auditCustomerMobileDuplicates.mjs, which imports it.
 export const normalizeMobileKey = (raw) => {
   let digits = String(raw ?? "").replace(/\D/g, "");
   if (digits.length === 12 && digits.startsWith("91")) digits = digits.slice(2);
@@ -60,27 +54,18 @@ export const normalizeMobileKey = (raw) => {
   return digits.length >= 7 && digits.length <= 15 ? digits : null;
 };
 
-// The stored spellings a normalized key can have on Customer.mobile, for an
-// exact (index-friendly) lookup of every branch record of one customer.
-export const mobileVariantsFor = (key) => {
-  if (!key) return [];
-  if (key.length !== 10) return [key];
-  return [key, `91${key}`, `+91${key}`, `0${key}`];
-};
-
 // The margin that applies to this customer record right now, or null when
 // it has no active special pricing: feature off, record missing /
-// deactivated / deleted, no active global rule for its mobile number, or
-// no margin configured. `rule` is the CustomerPricingRule found for the
-// record's mobile key (or null); the key is re-checked here so a rule can
-// never be applied to a record with a different number.
-export const resolveCustomerMargin = (customer, rule, gstConfig) => {
+// deactivated / deleted, record not selected, or no margin configured.
+// One Customer record (_id) = one special-pricing customer; its own
+// override wins, otherwise the global default. The customer document must
+// have been loaded with "+specialPricing.marginOverride".
+export const resolveCustomerMargin = (customer, gstConfig) => {
   const global = gstConfig?.specialPricing;
   if (global?.enabled !== true) return null;
   if (!customer || customer.isDeleted || customer.isActive === false) return null;
-  if (!rule || rule.isActive !== true) return null;
-  const key = normalizeMobileKey(customer.mobile);
-  if (!key || rule.mobileKey !== key) return null;
+  const rule = customer.specialPricing;
+  if (rule?.isActive !== true) return null;
   if (validMargin(rule.marginOverride)) return round2(rule.marginOverride);
   if (validMargin(global.defaultMargin)) return round2(global.defaultMargin);
   return null;

@@ -65,6 +65,23 @@ const customerSchema = new mongoose.Schema(
     },
 
     // =========================
+    // SPECIAL PRICING (services/sale/customerSpecialPricing.js)
+    // =========================
+    // This customer record buys eligible serial units at cost + margin.
+    // One record = one special-pricing customer (identified by its _id;
+    // the mobile number plays no part). Managed by SUPER_ADMIN only.
+    // marginOverride is excluded from every query by default
+    // (select: false) so customer APIs never show the margin to branch
+    // users - load it explicitly with "+specialPricing.marginOverride".
+    specialPricing: {
+      isActive: { type: Boolean, default: false },
+      // null = use the global default margin (GstConfig.specialPricing).
+      marginOverride: { type: Number, default: null, min: 0, select: false },
+      updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+      updatedAt: { type: Date, default: null },
+    },
+
+    // =========================
     // STATUS FLAGS
     // =========================
     isActive: {

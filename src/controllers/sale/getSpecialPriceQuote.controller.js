@@ -8,20 +8,21 @@
 // margin. The sale save recomputes everything from the database anyway
 // (customerSpecialPricing.js); this is display help, not an authority.
 //
-//   no saleId  - Sale Create: the customer's current GLOBAL rule (by its
-//                record's mobile number), units at the user's own branch.
+//   no saleId  - Sale Create: the customer record's current special
+//                pricing, units at the user's own branch.
 //   saleId     - Sale Edit / Replacement on an existing sale: the sale's
 //                snapshot margin, or - when Sale Edit is changing the
 //                customer - the new customer's current rule. Units at the
 //                sale's branch.
 // The customer record must belong to that branch (customer records are
-// branch-scoped), exactly as when the sale is saved.
+// branch-scoped): another branch's record is refused (400), exactly as when
+// the sale is saved.
 import mongoose from "mongoose";
 import Sale from "../../models/Sale.modal.js";
 import ProductSerial from "../../models/ProductSerial.modal.js";
 import { getOrCreateGstConfig } from "../../services/gstConfig/getOrCreateGstConfig.js";
 import { canAccessSaleBranch, OTHER_BRANCH_SALE_MESSAGE } from "../../services/sale/saleBranchAccess.js";
-import { loadCustomerSpecialPricing } from "../../services/sale/customerPricingRule.service.js";
+import { loadCustomerSpecialPricing, checkCustomerBranch } from "../../services/sale/customerPricingRule.service.js";
 import {
   saleSnapshotMargin,
   isSpecialPricingEligibleSerial,
@@ -53,9 +54,17 @@ export const getSpecialPriceQuoteController = async (req, res) => {
       if (!canAccessSaleBranch(user, sale.branchId)) return errorResponse(res, OTHER_BRANCH_SALE_MESSAGE, 403);
       branchId = sale.branchId;
       const customerChanging = customerId && String(customerId) !== String(sale.customerId);
+      if (customerChanging) {
+        const refused = await checkCustomerBranch({ customerId, branchId });
+        if (refused) return errorResponse(res, refused.message, refused.status);
+      }
       margin = customerChanging ? await loadCustomerMargin(customerId, branchId) : saleSnapshotMargin(sale);
     } else {
       if (!branchId) return errorResponse(res, "Branch not assigned to user", 400);
+      if (customerId) {
+        const refused = await checkCustomerBranch({ customerId, branchId });
+        if (refused) return errorResponse(res, refused.message, refused.status);
+      }
       margin = await loadCustomerMargin(customerId, branchId);
     }
 
