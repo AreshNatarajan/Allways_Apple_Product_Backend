@@ -14,6 +14,12 @@ import { reactivateCustomerController } from "../../controllers/customer/reactiv
 import { updateCustomerController } from "../../controllers/customer/updateCustomer.Controller.js";
 import { getCustomerStatsController } from "../../controllers/customer/getCustomerStats.controller.js";
 import { getCustomerForTablePagination } from "../../controllers/customer/getCustomerForTablePagination.controller.js";
+import onlySuperAdmin from "../../middleware/onlySuperAdmin.js";
+import {
+  listCustomerSpecialPricingController,
+  addCustomerSpecialPricingController,
+  updateCustomerSpecialPricingController,
+} from "../../controllers/customer/customerSpecialPricing.controller.js";
 
 // Customer is BRANCH-SCOPED (unlike Vendor, which is a global master).
 // Reads are open to any authenticated role. Writes are gated by the
@@ -60,6 +66,12 @@ router.get(
 // =========================
 // ACTION ROUTES
 // =========================
+
+// Customer special pricing - Super Admin only. Registered before the
+// "/:customerId" routes below so "special-pricing" is never read as an id.
+router.get("/special-pricing", authMiddleware, onlySuperAdmin, listCustomerSpecialPricingController);
+router.post("/special-pricing", authMiddleware, onlySuperAdmin, addCustomerSpecialPricingController);
+router.put("/special-pricing/rules/:ruleId", authMiddleware, onlySuperAdmin, updateCustomerSpecialPricingController);
 
 router.post(
   "/create",

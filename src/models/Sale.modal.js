@@ -92,6 +92,25 @@ const paymentDetailSchema = new mongoose.Schema(
   { _id: false },
 );
 
+// Customer-specific special pricing on a serial line (see
+// services/sale/customerSpecialPricing.js). Informational snapshot frozen
+// when the line is priced: the line's own sellingPrice / discount /
+// finalAmount / profit stay the money fields, and
+// specialDiscount + additionalDiscount === the line's discount.
+// Absent on every line without special pricing (all older sales too).
+const specialPricingLineSchema = new mongoose.Schema(
+  {
+    source: { type: String, enum: ["CUSTOMER_SPECIAL"], required: true },
+    listPrice: { type: Number, default: 0, min: 0 },
+    specialPrice: { type: Number, default: 0, min: 0 },
+    // Margin used for this line - Super Admin only in API output.
+    marginApplied: { type: Number, default: 0, min: 0 },
+    specialDiscount: { type: Number, default: 0, min: 0 },
+    additionalDiscount: { type: Number, default: 0, min: 0 },
+  },
+  { _id: false },
+);
+
 // ============================================================
 // SALE ITEM
 // ============================================================
@@ -371,6 +390,12 @@ const saleItemSchema = new mongoose.Schema(
       default: 0,
     },
 
+    // Customer-specific special pricing snapshot (serialized lines only).
+    pricing: {
+      type: specialPricingLineSchema,
+      default: undefined,
+    },
+
     // ----------------------------------------------------------
     // COMPLIMENTARY ITEMS (serialized only - never populated/shown
     // for a non-serialized line)
@@ -454,6 +479,27 @@ const salesSchema = new mongoose.Schema(
       gstNumber: { type: String, default: "" },
     },
 
+    // Customer special pricing that applied to this sale when it was
+    // created (or when Sale Edit changed the customer): later lines added
+    // or swapped in by Sale Edit / Replacement follow this snapshot, never
+    // today's settings, so a settings change never re-prices a sale.
+    // Absent when the customer had no active special pricing.
+    specialPricing: {
+      type: new mongoose.Schema(
+        {
+          applied: { type: Boolean, default: false },
+          customerId: { type: mongoose.Schema.Types.ObjectId, ref: "Customer", default: null },
+          // The global rule (CustomerPricingRule) the margin came from.
+          ruleId: { type: mongoose.Schema.Types.ObjectId, ref: "CustomerPricingRule", default: null },
+          // Super Admin only in API output.
+          marginApplied: { type: Number, default: 0, min: 0 },
+          appliedAt: { type: Date, default: null },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+
     // ----------------------------------------------------------
     // DATE
     // ----------------------------------------------------------
@@ -489,6 +535,15 @@ const salesSchema = new mongoose.Schema(
     },
 
     totalDiscount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    // The part of totalDiscount that came from customer special pricing
+    // (Σ items[].pricing.specialDiscount). Informational: the rest of
+    // totalDiscount is additional discount. 0 on every other sale.
+    totalSpecialDiscount: {
       type: Number,
       default: 0,
       min: 0,

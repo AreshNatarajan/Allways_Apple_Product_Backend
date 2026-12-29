@@ -16,6 +16,18 @@ import { recordStockMovement } from "../../services/purchase/recordStockMovement
 import { getOrCreateGstConfig } from "../../services/gstConfig/getOrCreateGstConfig.js";
 import { canAccessSaleBranch, OTHER_BRANCH_SALE_MESSAGE } from "../../services/sale/saleBranchAccess.js";
 import { computeTradeInSettlement } from "../../services/sale/tradeInSettlement.js";
+import { loadCustomerSpecialPricing } from "../../services/sale/customerPricingRule.service.js";
+import {
+    saleSnapshotMargin,
+    isSpecialPricingEligibleSerial,
+    checkSpecialLine,
+    defaultSpecialLine,
+    specialPriceFor,
+    buildLinePricing,
+    splitSpecialDiscount,
+    totalSpecialDiscountOf,
+    SPECIAL_PRICING_SOURCE,
+} from "../../services/sale/customerSpecialPricing.js";
 import {
     successResponse,
     errorResponse,
@@ -202,6 +214,12 @@ export const updateSaleController = async (req, res) => {
         // mutates this, sale.items is only written back once at the end.
         let workingItems = sale.items.map((it) => (it.toObject ? it.toObject() : { ...it }));
 
+        // Customer special pricing for lines this edit ADDS or SWAPS IN:
+        // the sale's own snapshot (never today's settings), or - when this
+        // edit changes the customer - the new customer's current rule.
+        // Existing lines are never re-priced (customerSpecialPricing.js).
+        let editSpecialMargin = saleSnapshotMargin(sale);
+
         // ============================================================
         // CUSTOMER
         // ============================================================
@@ -220,6 +238,24 @@ export const updateSaleController = async (req, res) => {
                 newValue: customer.name,
             });
             sale.customerId = customer._id;
+            // New / swapped-in lines now follow the new customer's current
+            // special pricing rule (or none); existing lines keep theirs.
+            const hadSpecialPricing = editSpecialMargin !== null;
+            // The new customer's GLOBAL rule (by its record's mobile number),
+            // only for a record of this sale's own branch.
+            const newPricing = await loadCustomerSpecialPricing({ customerId: customer._id, branchId: sale.branchId, gstConfig, session });
+            editSpecialMargin = newPricing.margin;
+            sale.specialPricing = editSpecialMargin !== null
+                ? { applied: true, customerId: customer._id, ruleId: newPricing.rule?._id || null, marginApplied: editSpecialMargin, appliedAt: new Date() }
+                : undefined;
+            if (hadSpecialPricing !== (editSpecialMargin !== null)) {
+                changes.push({
+                    field: "specialPricing",
+                    label: "Special pricing (new / swapped items)",
+                    oldValue: hadSpecialPricing ? "On" : "Off",
+                    newValue: editSpecialMargin !== null ? "On" : "Off",
+                });
+            }
             sale.customerSnapshot = {
                 name: customer.name || "",
                 mobile: customer.mobile || "",
@@ -386,12 +422,20 @@ export const updateSaleController = async (req, res) => {
             // Reference (original) price: the line's stored selling price, or the
             // swapped-in unit's own price. Discount is derived, never client-set.
             const referencePrice = swapping && Number(targetSerial.sellingPrice) > 0 ? Number(targetSerial.sellingPrice) : line.sellingPrice;
+            // A swapped-in unit for a special-pricing sale gets the special
+            // price by default (the line's list price, with the special
+            // pricing reduction as its discount).
+            const swapSpecial = swapping && editSpecialMargin !== null && isSpecialPricingEligibleSerial(targetSerial);
             let newSellingPrice = referencePrice;
             let newDiscount = swapping ? 0 : (line.discount || 0);
             if (finalPriceRaw !== undefined && finalPriceRaw !== null && finalPriceRaw !== "") {
                 const priced = deriveUnitPricing(referencePrice, finalPriceRaw, targetSerial.serialNumber);
                 newSellingPrice = priced.reference;
                 newDiscount = priced.discount;
+            } else if (swapSpecial) {
+                const special = defaultSpecialLine({ serial: targetSerial, margin: editSpecialMargin });
+                newSellingPrice = special.reference;
+                newDiscount = special.discount;
             } else if (swapping) {
                 newSellingPrice = line.sellingPrice;
                 newDiscount = line.discount || 0;
@@ -421,6 +465,26 @@ export const updateSaleController = async (req, res) => {
                 profitAfterGst = profit;
             }
             const finalAmount = round2(taxableAmount);
+
+            // Special pricing breakdown: a swapped-in unit gets its own
+            // (special or none); a kept unit keeps its snapshot, with the
+            // discount split again for its new price.
+            let linePricing;
+            if (swapping) {
+                linePricing = swapSpecial
+                    ? buildLinePricing({
+                        listPrice: Number(targetSerial.sellingPrice) > 0 ? Number(targetSerial.sellingPrice) : newSellingPrice,
+                        specialPrice: specialPriceFor(targetSerial, editSpecialMargin),
+                        marginApplied: editSpecialMargin,
+                        reference: newSellingPrice,
+                        discount: newDiscount,
+                    })
+                    : undefined;
+            } else if (line.pricing?.source === SPECIAL_PRICING_SOURCE) {
+                linePricing = { ...line.pricing, ...splitSpecialDiscount({ reference: newSellingPrice, discount: newDiscount, specialPrice: line.pricing.specialPrice }) };
+            } else {
+                linePricing = undefined;
+            }
 
             if (swapping) {
                 changes.push({
@@ -483,6 +547,7 @@ export const updateSaleController = async (req, res) => {
                 finalAmount,
                 profit,
                 profitAfterGst,
+                pricing: linePricing,
                 complimentary: newComplimentary,
             };
         }
@@ -699,6 +764,15 @@ export const updateSaleController = async (req, res) => {
             const gstPercent = gstApplicable ? (gstConfig.marginSchemeRate || 0) : 0;
             const hsnCode = serial.hsnCode || product.hsnCode || "";
 
+            // Customer special pricing for an added unit (sale snapshot, or
+            // the new customer's rule when this edit changed the customer).
+            let linePricing = null;
+            if (editSpecialMargin !== null && isSpecialPricingEligibleSerial(serial)) {
+                const special = checkSpecialLine({ serial, reference: sellingPrice, discount, margin: editSpecialMargin });
+                if (special.error) throw buildValidationError(`${product.name} (${serial.serialNumber}): ${special.error}`);
+                linePricing = special.pricing;
+            }
+
             const subtotal = sellingPrice;
             const taxableAmount = subtotal - discount;
             if (taxableAmount < 0) throw buildValidationError(`Discount cannot exceed subtotal for ${product.name}`);
@@ -770,6 +844,7 @@ export const updateSaleController = async (req, res) => {
                 finalAmount,
                 profit,
                 profitAfterGst,
+                ...(linePricing ? { pricing: linePricing } : {}),
                 complimentary: { bag: false, hub: false, msOffice: false, case: false, temperGlass: false, cable: false, adapter: false },
             });
 
@@ -1035,6 +1110,7 @@ export const updateSaleController = async (req, res) => {
         sale.items = workingItems;
         sale.subtotalAmount = subtotalAmount;
         sale.totalDiscount = totalDiscount;
+        sale.totalSpecialDiscount = totalSpecialDiscountOf(workingItems);
         sale.totalGstAmount = totalGstAmount;
         sale.totalPurchaseGstAmount = totalPurchaseGstAmount;
         sale.totalProfit = totalProfit;

@@ -1,5 +1,6 @@
 // controllers/sale/getSaleById.controller.js
 import Sale from "../../models/Sale.modal.js";
+import { hideSpecialPricingMargins } from "../../services/sale/customerSpecialPricing.js";
 import SaleEditHistory from "../../models/SaleEditHistory.modal.js";
 import SaleShowroomExchange from "../../models/SaleShowroomExchange.modal.js";
 import { buildCustomerLink, buildShortLink } from "../../config/customerApp.js";
@@ -179,7 +180,8 @@ export const getSaleByIdController = async (req, res) => {
                 : null,
         };
 
-        return successResponse(res, "Sale retrieved successfully", responseData);
+        // Customer special pricing margins are Super Admin only.
+        return successResponse(res, "Sale retrieved successfully", hideSpecialPricingMargins(responseData, req.user));
     } catch (error) {
         console.error("Get Sale Error:", error);
         return errorResponse(res, error.message || "Failed to retrieve sale", 500);

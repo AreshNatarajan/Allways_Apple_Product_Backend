@@ -124,6 +124,17 @@ const gstConfigSchema = new mongoose.Schema(
       max: 100,
     },
 
+    // Customer-specific special pricing for serial products (see
+    // services/sale/customerSpecialPricing.js): selected customers buy
+    // eligible serial units at cost + margin. defaultMargin applies unless
+    // the customer has its own override. Read at the moment of each sale -
+    // every sale line keeps its own snapshot, so changing this never alters
+    // an existing sale. Super Admin only (stripped from GET for others).
+    specialPricing: {
+      enabled: { type: Boolean, default: false },
+      defaultMargin: { type: Number, default: null, min: 0 },
+    },
+
     updatedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

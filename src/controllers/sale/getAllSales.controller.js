@@ -1,5 +1,6 @@
 // controllers/sale/getAllSales.controller.js
 import mongoose from "mongoose";
+import { hideSpecialPricingMargins } from "../../services/sale/customerSpecialPricing.js";
 import Sale from "../../models/Sale.modal.js";
 import Customer from "../../models/Customer.modal.js";
 import Branch from "../../models/Branch.modal.js";
@@ -880,6 +881,8 @@ export const getAllSalesController = async (req, res) => {
         // ============================================================
         // 6. RESPONSE
         // ============================================================
+        // Customer special pricing margins are Super Admin only.
+        sales.forEach((s) => hideSpecialPricingMargins(s, req.user));
         return successResponse(res, "Sales retrieved successfully", {
             sales,
             pagination,

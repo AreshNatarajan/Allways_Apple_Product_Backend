@@ -1,6 +1,7 @@
 // controllers/gstConfig/updateGstConfig.controller.js
 import { getOrCreateGstConfig } from "../../services/gstConfig/getOrCreateGstConfig.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
+import { parseMarginInput } from "../../services/sale/customerSpecialPricing.js";
 
 const HEX_COLOR_REGEX = /^#([0-9A-F]{3}|[0-9A-F]{6})$/;
 // Prefixes feed straight into the document-number format
@@ -37,6 +38,7 @@ export const updateGstConfigController = async (req, res) => {
             inventory,
             invoice,
             salesReturn,
+            specialPricing,
         } = req.body;
 
         if (marginSchemeRate !== undefined && (Number(marginSchemeRate) < 0 || Number(marginSchemeRate) > 100)) {
@@ -95,6 +97,26 @@ export const updateGstConfigController = async (req, res) => {
             resolvedReturnPeriodDays = num;
         }
 
+        // Customer special pricing: { enabled, defaultMargin }. Enabling
+        // needs a default margin - never a hardcoded amount.
+        let resolvedSpecialPricing;
+        if (specialPricing !== undefined) {
+            if (!specialPricing || typeof specialPricing !== "object") {
+                return errorResponse(res, "Special pricing settings are invalid", 400);
+            }
+            if (specialPricing.enabled !== undefined && typeof specialPricing.enabled !== "boolean") {
+                return errorResponse(res, "Special pricing 'enabled' must be true or false", 400);
+            }
+            // defaultMargin left out = keep the current one; null/"" clears it.
+            let defaultMargin;
+            if (specialPricing.defaultMargin !== undefined) {
+                const margin = parseMarginInput(specialPricing.defaultMargin, "Default special pricing margin");
+                if (margin.error) return errorResponse(res, margin.error, 400);
+                defaultMargin = margin.value;
+            }
+            resolvedSpecialPricing = { enabled: specialPricing.enabled, defaultMargin };
+        }
+
         let resolvedHeaderColor;
         if (invoice !== undefined) {
             resolvedHeaderColor = (invoice.headerColor || "").trim().toUpperCase();
@@ -116,6 +138,16 @@ export const updateGstConfigController = async (req, res) => {
         if (resolvedReturnPeriodDays !== undefined) {
             if (!config.salesReturn) config.salesReturn = {};
             config.salesReturn.returnPeriodDays = resolvedReturnPeriodDays;
+        }
+        if (resolvedSpecialPricing) {
+            if (!config.specialPricing) config.specialPricing = {};
+            const enabled = resolvedSpecialPricing.enabled ?? config.specialPricing.enabled === true;
+            const defaultMargin = resolvedSpecialPricing.defaultMargin !== undefined ? resolvedSpecialPricing.defaultMargin : (config.specialPricing.defaultMargin ?? null);
+            if (enabled && defaultMargin === null) {
+                return errorResponse(res, "Set a default margin before turning on special pricing", 400);
+            }
+            config.specialPricing.enabled = enabled;
+            config.specialPricing.defaultMargin = defaultMargin;
         }
         // Only ever touches headerColor - signatureImage/signatureImageKey
         // are set exclusively via the dedicated upload-signature endpoint

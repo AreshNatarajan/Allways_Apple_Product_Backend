@@ -17,6 +17,13 @@ import { generateDocumentNumber } from "../../services/documentNumber.service.js
 import { processTradeIn } from "../../services/sale/tradeInProcessor.service.js";
 import { computeTradeInSettlement, validateRefundSettlementDetails, SALE_CREATE_REFUND_MESSAGES } from "../../services/sale/tradeInSettlement.js";
 import { sanitizePendingFlags } from "../../services/sale/complimentaryPending.js";
+import { loadCustomerSpecialPricing } from "../../services/sale/customerPricingRule.service.js";
+import {
+    isSpecialPricingEligibleSerial,
+    checkSpecialLine,
+    totalSpecialDiscountOf,
+    hideSpecialPricingMargins,
+} from "../../services/sale/customerSpecialPricing.js";
 import {
     isShowroomUnitItem,
     resolveShowroomUnits,
@@ -231,6 +238,13 @@ export const createSaleController = async (req, res) => {
         // retroactively alter this sale's historical record.
         const gstConfig = await getOrCreateGstConfig({ session });
 
+        // Customer special pricing (services/sale/customerSpecialPricing.js):
+        // the margin this customer gets right now, or null - from the GLOBAL
+        // rule for this branch's customer record's own mobile number, so the
+        // same customer gets the same margin at every branch. Read from the
+        // database here - nothing the client sends about it is trusted.
+        const { margin: specialMargin, rule: specialRule } = await loadCustomerSpecialPricing({ customerId, branchId, gstConfig, session });
+
         // One physical unit can appear only once per sale. Tracked by the
         // DB serial _id (not the client-sent serialNumber text) so the same
         // unit can never be billed twice in one request.
@@ -359,6 +373,20 @@ export const createSaleController = async (req, res) => {
                 // units purchased before this field existed.
                 hsnCode = serialRecord.hsnCode || product.hsnCode || "";
 
+                // Customer special pricing: an eligible unit for a selected
+                // customer. sellingPrice / discount keep their usual meaning
+                // (list price / full reduction to the actual price); the
+                // special-pricing part of the discount is recorded as a
+                // breakdown. The below-cost rule below still applies.
+                let linePricing = null;
+                if (specialMargin !== null && isSpecialPricingEligibleSerial(serialRecord)) {
+                    const special = checkSpecialLine({ serial: serialRecord, reference: sellingPrice, discount, margin: specialMargin });
+                    if (special.error) {
+                        return rollback(`${product.name} (${item.serialNumber}): ${special.error}`);
+                    }
+                    linePricing = special.pricing;
+                }
+
                 // ✅ Calculate financials for serialized product
                 subtotal = sellingPrice * quantity;
                 taxableAmount = subtotal - discount;
@@ -435,6 +463,7 @@ export const createSaleController = async (req, res) => {
                     finalAmount: finalAmount,
                     profit: profit,
                     profitAfterGst: profitAfterGst,
+                    ...(linePricing ? { pricing: linePricing } : {}),
                     // Complimentary accessories (Bag/Hub/MS Office/Case/
                     // Tempered Glass/Cable/Adapter) - serialized only,
                     // never client-trusted beyond simple booleans (no
@@ -797,6 +826,10 @@ export const createSaleController = async (req, res) => {
                 items: saleItems,
                 subtotalAmount: calculatedSubtotalAmount,
                 totalDiscount: calculatedTotalDiscount,
+                totalSpecialDiscount: totalSpecialDiscountOf(saleItems),
+                ...(specialMargin !== null
+                    ? { specialPricing: { applied: true, customerId, ruleId: specialRule?._id || null, marginApplied: specialMargin, appliedAt: new Date() } }
+                    : {}),
                 totalGstAmount: calculatedTotalGstAmount,
                 totalPurchaseGstAmount: calculatedTotalPurchaseGstAmount,
                 totalProfit: calculatedTotalProfit,
@@ -979,7 +1012,7 @@ export const createSaleController = async (req, res) => {
             }
         };
 
-        return successResponse(res, message, responseData, 201);
+        return successResponse(res, message, hideSpecialPricingMargins(responseData, user), 201);
 
     } catch (error) {
         // Roll back only a transaction that is still open. After a successful

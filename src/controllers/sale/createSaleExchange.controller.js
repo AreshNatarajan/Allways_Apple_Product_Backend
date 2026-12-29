@@ -17,6 +17,12 @@ import { recordStockMovement } from "../../services/purchase/recordStockMovement
 import { getOrCreateGstConfig } from "../../services/gstConfig/getOrCreateGstConfig.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 import { canAccessSaleBranch, OTHER_BRANCH_SALE_MESSAGE } from "../../services/sale/saleBranchAccess.js";
+import {
+    saleSnapshotMargin,
+    isSpecialPricingEligibleSerial,
+    checkSpecialLine,
+    hideExchangeSpecialPricingMargins,
+} from "../../services/sale/customerSpecialPricing.js";
 
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
@@ -178,6 +184,19 @@ export const createSaleExchangeController = async (req, res) => {
         if (newTaxable < 0) {
             throw buildValidationError(`Discount cannot exceed the selling price for ${newProduct.name}`);
         }
+        // Customer special pricing for the new unit: the sale's own snapshot
+        // (never today's settings). Same line rules as Sale Create, and a
+        // special-priced unit is never sold below its cost.
+        let newItemPricing = null;
+        const exchangeSpecialMargin = saleSnapshotMargin(sale);
+        if (exchangeSpecialMargin !== null && isSpecialPricingEligibleSerial(newSerial)) {
+            const special = checkSpecialLine({ serial: newSerial, reference: newSellingPriceValue, discount: newDiscountValue, margin: exchangeSpecialMargin });
+            if (special.error) throw buildValidationError(`${newProduct.name} (${newSerial.serialNumber}): ${special.error}`);
+            if (Math.round(newTaxable * 100) < Math.round(newPurchasePrice * 100)) {
+                throw buildValidationError(`${newProduct.name} (${newSerial.serialNumber}): the price after discount is below the purchase price. A product cannot be sold below its purchase price - reduce the discount.`);
+            }
+            newItemPricing = special.pricing;
+        }
         const newProfit = newSellingPriceValue - newPurchasePrice - newDiscountValue;
         const newGstAmount = newGstApplicable && newGstPercent > 0 && newProfit > 0 ? round2((newProfit * newGstPercent) / 100) : 0;
         const newFinalAmount = newTaxable;
@@ -276,6 +295,7 @@ export const createSaleExchangeController = async (req, res) => {
                         gstAmount: oldLine.gstAmount || 0,
                         hsnCode: oldLine.hsnCode || "",
                         finalAmount: oldFinalAmount,
+                        ...(oldLine.pricing?.source ? { pricing: oldLine.pricing.toObject ? oldLine.pricing.toObject() : oldLine.pricing } : {}),
                         complimentary: {
                             bag: !!oldLine.complimentary?.bag,
                             hub: !!oldLine.complimentary?.hub,
@@ -302,6 +322,7 @@ export const createSaleExchangeController = async (req, res) => {
                         gstAmount: newGstAmount,
                         hsnCode: newHsnCode,
                         finalAmount: newFinalAmount,
+                        ...(newItemPricing ? { pricing: newItemPricing } : {}),
                         complimentary: newComplimentaryValue,
                     },
                     priceDifference,
@@ -379,7 +400,7 @@ export const createSaleExchangeController = async (req, res) => {
 
         const populatedExchange = await SaleExchange.findById(exchangeDoc._id).populate("createdBy", "name email");
 
-        return successResponse(res, "Replacement processed successfully", { saleExchange: populatedExchange }, 201);
+        return successResponse(res, "Replacement processed successfully", { saleExchange: hideExchangeSpecialPricingMargins(populatedExchange.toObject(), user) }, 201);
     } catch (error) {
         // Roll back only a transaction that is still open. After a successful
         // commit the data is already saved: aborting then would throw and hide

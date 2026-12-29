@@ -40,6 +40,7 @@ import { searchPurchasedProductWithSerialNumber } from '../../controllers/sale/s
 import { getAvailableProductsController } from '../../controllers/sale/getAvailableProducts.controller.js'
 
 import { getScannerBarcodeByAvailableProductController } from '../../controllers/sale/getScannerBarcodeByAvailableProductController.js';
+import { getSpecialPriceQuoteController } from '../../controllers/sale/getSpecialPriceQuote.controller.js';
 
 // Anyone allowed to change a sale (create/edit/return/exchange/trade-in)
 // may refresh its invoice - each of those flows regenerates it afterwards.
@@ -60,6 +61,10 @@ router.get(
 
 // Route for searching purchased products with serial number
 router.get('/available-products', authMiddleware, onlyBranchRoles, getAvailableProductsController);
+
+// Customer special pricing preview for the sale screens (list price + special
+// price only - never cost or margin). See getSpecialPriceQuote.controller.js.
+router.post('/special-price-quote', authMiddleware, requireAnyPermission(['sale.create', 'sale.edit', 'sale.exchange']), getSpecialPriceQuoteController);
 
 // Route for getting sales statistics
 

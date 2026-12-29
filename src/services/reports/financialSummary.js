@@ -86,7 +86,7 @@ const finishDiscount = (t) => ({
 // back to its name + model). Name / model shown are the line snapshots of
 // the most recent sale of that product in the period.
 export const summarizeDiscounts = (sales) => {
-  const totals = { units: 0, reference: 0, actual: 0, discount: 0, gstAdded: 0, lines: 0, discountedLines: 0 };
+  const totals = { units: 0, reference: 0, actual: 0, discount: 0, special: 0, gstAdded: 0, lines: 0, discountedLines: 0 };
   const byProduct = new Map();
   for (const s of sales || []) {
     const when = new Date(s.saleDate || 0).getTime() || 0;
@@ -96,6 +96,10 @@ export const summarizeDiscounts = (sales) => {
       totals.reference += p.reference;
       totals.actual += p.actual;
       totals.discount += p.discount;
+      // Customer special pricing: the part of the line's discount that is the
+      // special price (never more than the line's discount); the rest is
+      // additional discount, so special + additional === discount exactly.
+      totals.special += Math.min(p.discount, Math.max(0, Number(item?.pricing?.specialDiscount) || 0));
       totals.gstAdded += p.gstAdded;
       totals.lines += 1;
       if (p.discount > 0) totals.discountedLines += 1;
@@ -118,7 +122,14 @@ export const summarizeDiscounts = (sales) => {
     .map((r) => ({ productId: r.productId, productName: r.productName || "Unknown product", modelNumber: r.modelNumber || "", isSerialized: r.isSerialized, ...finishDiscount(r) }))
     .sort((a, b) => b.discount - a.discount || b.referenceValue - a.referenceValue || a.productName.localeCompare(b.productName));
   return {
-    totals: { ...finishDiscount(totals), gstAddedOnNewStock: round2(totals.gstAdded), saleLines: totals.lines, discountedLines: totals.discountedLines },
+    totals: {
+      ...finishDiscount(totals),
+      specialDiscount: round2(totals.special),
+      additionalDiscount: round2(round2(totals.discount) - round2(totals.special)),
+      gstAddedOnNewStock: round2(totals.gstAdded),
+      saleLines: totals.lines,
+      discountedLines: totals.discountedLines,
+    },
     products,
   };
 };
@@ -281,7 +292,7 @@ export const fetchSaleActivity = async (saleMatch, branchObjectId, start, end) =
   const tradeInMatch = { ...effectiveSaleAdjustmentMatch(), tradeInAt: { $gte: start, $lte: end } };
   if (branchObjectId) tradeInMatch.branchId = branchObjectId;
   const [sales, postSaleTradeIns] = await Promise.all([
-    Sale.find(saleMatch).select("saleDate items.productId items.productName items.modelNumber items.isSerialized items.quantity items.sellingPrice items.subtotal items.discount items.finalAmount tradeInEnabled tradeInItems").lean(),
+    Sale.find(saleMatch).select("saleDate items.productId items.productName items.modelNumber items.isSerialized items.quantity items.sellingPrice items.subtotal items.discount items.pricing.specialDiscount items.finalAmount tradeInEnabled tradeInItems").lean(),
     SaleTradeIn.find(tradeInMatch).select("items.isSerialized items.quantity totalValue").lean(),
   ]);
   return { saleDevices: countSaleDevices(sales), discountAnalysis: summarizeDiscounts(sales), ...summarizeCreditActivity(sales, postSaleTradeIns) };
