@@ -39,7 +39,7 @@ const EMAIL_SENDING_ENABLED = false;
 export const setSaleInvoiceFileController = async (req, res) => {
     try {
         const { id } = req.params;
-        const { systemInvoiceFile, regenerate } = req.body;
+        const { systemInvoiceFile, regenerate, invoiceTermsVersion } = req.body;
         const user = req.user;
 
         if (!mongoose.Types.ObjectId.isValid(id)) {
@@ -47,6 +47,18 @@ export const setSaleInvoiceFileController = async (req, res) => {
         }
         if (!systemInvoiceFile || typeof systemInvoiceFile !== "string") {
             return errorResponse(res, "A valid invoice URL is required", 400);
+        }
+        // The Terms & Conditions version printed in THIS PDF (the
+        // termsUpdatedAt from the same Global Settings response its terms
+        // came from - see generateSaleInvoicePdf.js). null/absent = no
+        // terms page. Stored with the file, never derived here from
+        // today's settings, so it can't disagree with the PDF.
+        let termsVersion = null;
+        if (invoiceTermsVersion !== undefined && invoiceTermsVersion !== null && invoiceTermsVersion !== "") {
+            termsVersion = new Date(invoiceTermsVersion);
+            if (typeof invoiceTermsVersion !== "string" || Number.isNaN(termsVersion.getTime()) || termsVersion.getTime() > Date.now() + 60000) {
+                return errorResponse(res, "Invalid invoice terms version", 400);
+            }
         }
 
         const sale = await Sale.findOne({ _id: id, isDeleted: false })
@@ -65,6 +77,7 @@ export const setSaleInvoiceFileController = async (req, res) => {
         const isFirstInvoice = !regenerate;
 
         sale.systemInvoiceFile = systemInvoiceFile;
+        sale.invoiceTermsVersion = termsVersion;
         if (regenerate) {
             sale.systemInvoiceUpdatedBy = user._id;
             sale.systemInvoiceUpdatedAt = new Date();

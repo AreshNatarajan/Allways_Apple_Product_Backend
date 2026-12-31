@@ -21,7 +21,8 @@
     "test:complimentary-pending": "node --test tests/saleComplimentaryPending.regression.mjs",
     "test:complimentary-given": "node --test tests/saleComplimentaryGivenFilter.regression.mjs",
     "test:complimentary-not-given": "node --test tests/saleComplimentaryNotGivenFilter.regression.mjs",
-    "test:inventory-macbook-filter": "node --test tests/inventoryMacbookFilter.regression.mjs"
+    "test:inventory-macbook-filter": "node --test tests/inventoryMacbookFilter.regression.mjs",
+    "test:invoice-terms": "node --test tests/invoiceTerms.regression.mjs"
   },
   "keywords": [],
   "author": "",
