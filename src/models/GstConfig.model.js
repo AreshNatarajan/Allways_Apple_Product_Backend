@@ -82,6 +82,17 @@ const gstConfigSchema = new mongoose.Schema(
       // only so the old file can be deleted when a new one replaces it.
       signatureImage: { type: String, default: null },
       signatureImageKey: { type: String, default: null },
+      // Showroom Terms & Conditions printed on their own page(s) after the
+      // Sale invoice (see shopping-frontend utils/generateSaleInvoicePdf.js).
+      // Plain text - line breaks, blank-line paragraphs and typed numbering
+      // are kept as entered. "" = none configured (no extra page). Always
+      // the LATEST text is used, for a new invoice and for a regenerated
+      // one alike (no per-sale copy); each sale records which version its
+      // stored PDF carries (Sale.invoiceTermsVersion = termsUpdatedAt).
+      // SUPER_ADMIN only, via PUT /gst-config/update { invoiceTerms }.
+      termsAndConditions: { type: String, default: "" },
+      termsUpdatedAt: { type: Date, default: null },
+      termsUpdatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     },
 
     // =========================

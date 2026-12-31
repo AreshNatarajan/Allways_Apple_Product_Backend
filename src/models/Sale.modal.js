@@ -849,6 +849,19 @@ const salesSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Which Global Settings Terms & Conditions version the stored PDF
+    // (systemInvoiceFile) carries: the GstConfig.invoice.termsUpdatedAt
+    // that came in the SAME settings response the PDF's terms were taken
+    // from, sent with the file by setSaleInvoiceFile.controller.js and
+    // replaced together with it on every generation / regeneration, so it
+    // always describes the PDF that is stored now. null = that PDF has no
+    // Terms & Conditions page (none configured, or generated before this
+    // field existed).
+    invoiceTermsVersion: {
+      type: Date,
+      default: null,
+    },
+
     // ----------------------------------------------------------
     // CUSTOMER-FACING ACCESS TOKEN - the customer-facing frontend
     // (shopping-commerce, /customer/:token) is the ONLY thing this

@@ -10,6 +10,21 @@ const HEX_COLOR_REGEX = /^#([0-9A-F]{3}|[0-9A-F]{6})$/;
 // an extra "-" or produce a malformed/ambiguous document number.
 const PREFIX_REGEX = /^[A-Z0-9]{1,10}$/;
 
+// Invoice Terms & Conditions (GstConfig.invoice.termsAndConditions).
+export const INVOICE_TERMS_MAX_LENGTH = 20000;
+// Plain text as typed: Windows/old-Mac line endings become "\n", invisible
+// control characters (other than tab / line break) are dropped, trailing
+// spaces on each line and blank lines at the very start/end are removed.
+// Inner blank lines (paragraph breaks) and typed numbering stay exactly.
+export const normalizeInvoiceTerms = (raw) => String(raw ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+$/, ""))
+    .join("\n")
+    .replace(/^\n+/, "")
+    .replace(/\n+$/, "");
+
 // Server is the single source of truth for code->symbol - the client
 // only ever sends a currency code, never a symbol, so a tampered/stale
 // symbol can never get stored.
@@ -39,6 +54,7 @@ export const updateGstConfigController = async (req, res) => {
             invoice,
             salesReturn,
             specialPricing,
+            invoiceTerms,
         } = req.body;
 
         if (marginSchemeRate !== undefined && (Number(marginSchemeRate) < 0 || Number(marginSchemeRate) > 100)) {
@@ -117,6 +133,17 @@ export const updateGstConfigController = async (req, res) => {
             resolvedSpecialPricing = { enabled: specialPricing.enabled, defaultMargin };
         }
 
+        let resolvedTerms;
+        if (invoiceTerms !== undefined) {
+            if (!invoiceTerms || typeof invoiceTerms !== "object" || (invoiceTerms.text !== null && invoiceTerms.text !== undefined && typeof invoiceTerms.text !== "string")) {
+                return errorResponse(res, "Invoice Terms & Conditions must be text", 400);
+            }
+            resolvedTerms = normalizeInvoiceTerms(invoiceTerms.text);
+            if (resolvedTerms.length > INVOICE_TERMS_MAX_LENGTH) {
+                return errorResponse(res, `Invoice Terms & Conditions can be at most ${INVOICE_TERMS_MAX_LENGTH.toLocaleString("en-IN")} characters`, 400);
+            }
+        }
+
         let resolvedHeaderColor;
         if (invoice !== undefined) {
             resolvedHeaderColor = (invoice.headerColor || "").trim().toUpperCase();
@@ -157,6 +184,13 @@ export const updateGstConfigController = async (req, res) => {
         // wipe out an already-uploaded signature on every plain color
         // save - mutate the one subfield instead.
         if (resolvedHeaderColor !== undefined) config.invoice.headerColor = resolvedHeaderColor;
+        // A new version only when the text really changed - the version is
+        // what each sale's stored PDF is matched against.
+        if (resolvedTerms !== undefined && resolvedTerms !== (config.invoice.termsAndConditions || "")) {
+            config.invoice.termsAndConditions = resolvedTerms;
+            config.invoice.termsUpdatedAt = new Date();
+            config.invoice.termsUpdatedBy = req.user._id;
+        }
 
         config.updatedBy = req.user._id;
 
