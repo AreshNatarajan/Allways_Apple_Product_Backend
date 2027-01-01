@@ -20,10 +20,10 @@
 import mongoose from "mongoose";
 import ProductSerial from "../../models/ProductSerial.modal.js";
 import Sale from "../../models/Sale.modal.js";
-import SaleExchange from "../../models/SaleExchange.modal.js";
 import SaleShowroomExchange from "../../models/SaleShowroomExchange.modal.js";
 import { recordStockMovement } from "../purchase/recordStockMovement.js";
 import { effectiveSerialCost } from "../inventory/serialCostBasis.js";
+import { loadSaleUnitHistory, resolveCurrentUnit } from "./currentSaleUnits.js";
 
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
@@ -81,33 +81,6 @@ export const resolveShowroomUnit = async ({ serialNumber, session = null }) => {
         return { error: `Original sale ${originalSale.saleNumber} is ${originalSale.status}, not COMPLETED` };
     }
 
-    // Original line: the sale's own item, or (unit that entered that sale
-    // through a SaleExchange, never added to sale.items) the exchange's
-    // newItem.
-    let line = null;
-    const saleItem = (originalSale.items || []).find(
-        (it) => it.isSerialized && String(it.productSerialId) === String(serial._id)
-    );
-    if (saleItem) {
-        const o = typeof saleItem.toObject === "function" ? saleItem.toObject() : saleItem;
-        line = pickLine(o, { source: "SALE_ITEM", saleExchangeId: null });
-    } else {
-        const eq = SaleExchange.findOne({
-            saleId: originalSale._id,
-            "newItem.productSerialId": serial._id,
-            isDeleted: false,
-        });
-        if (session) eq.session(session);
-        const ex = await eq;
-        if (ex?.newItem) {
-            const o = typeof ex.newItem.toObject === "function" ? ex.newItem.toObject() : ex.newItem;
-            line = pickLine(o, { source: "SALE_EXCHANGE", saleExchangeId: ex._id });
-        }
-    }
-    if (!line) {
-        return { error: `Could not match serial ${sn} to a line on sale ${originalSale.saleNumber}` };
-    }
-
     // Already surrendered from this very sale once.
     const dq = SaleShowroomExchange.findOne({
         originalSaleId: originalSale._id,
@@ -118,6 +91,25 @@ export const resolveShowroomUnit = async ({ serialNumber, session = null }) => {
     if (await dq) {
         return { error: `Serial ${sn} was already replaced (taken back) from sale ${originalSale.saleNumber}` };
     }
+
+    // Original line = the line the customer holds the unit on NOW: the
+    // sale's own item, or the same-bill Replacement (SaleExchange) that
+    // gave it. A unit can be on one bill more than once (A -> B -> A), so
+    // this is the same current-unit rule the same-bill Replacement uses
+    // (services/sale/currentSaleUnits.js) - never the first/any matching
+    // record. An unclear history is refused, not guessed.
+    const history = await loadSaleUnitHistory(originalSale, session);
+    const current = resolveCurrentUnit(serial._id, history, serial, originalSale._id);
+    if (current.ambiguous) {
+        return { error: `Serial ${sn}'s replacement history on sale ${originalSale.saleNumber} is unclear (${current.ambiguous}), so it can't be taken back automatically. Please contact the Super Admin.` };
+    }
+    if (!current.held || !current.line) {
+        return { error: `Could not match serial ${sn} to a line on sale ${originalSale.saleNumber}` };
+    }
+    const held = typeof current.line.toObject === "function" ? current.line.toObject() : current.line;
+    const line = current.source === "SALE_LINE"
+        ? pickLine(held, { source: "SALE_ITEM", saleExchangeId: null })
+        : pickLine(held, { source: "SALE_EXCHANGE", saleExchangeId: current.exchangeId });
 
     return { unit: { serial, originalSale, line } };
 };

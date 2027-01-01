@@ -11,7 +11,9 @@
 //   branch rules, return after a chain, special pricing along a chain,
 //   legacy records (no link fields), ambiguous / corrupt history refused,
 //   the one-replacement-per-previous-replacement unique index,
-//   and P&L for A->B->C and A->B->A->C (net adjustment, cost, no duplicates).
+//   and P&L for A->B->C and A->B->A->C (net adjustment, cost, no duplicates),
+//   and new-bill Replacement (SaleShowroomExchange) of a unit given by a
+//   same-bill replacement chain (current line, history, refusals).
 //
 // Runs against a NEW, EMPTY local database:  shopping-app-test-rch-<14 digits>
 // Safety - refuses to run (nothing written) unless ALL hold:
@@ -155,6 +157,7 @@ before(async () => {
         setCustomerSpecial: (await imp("controllers/customer/customerSpecialPricing.controller.js")).setCustomerSpecialPricingController,
         profitLoss: (await imp("controllers/reports/getProfitLoss.controller.js")).getProfitLossController,
         adjustmentRows: (await imp("services/reports/plReturnAdjustments.js")).getReturnExchangeAdjustmentRows,
+        lookupShowroom: (await imp("controllers/sale/lookupShowroomExchangeUnit.controller.js")).lookupShowroomExchangeUnitController,
     };
 
     const b1 = new mongoose.Types.ObjectId();
@@ -434,4 +437,105 @@ test("10. ambiguous or corrupt history is refused, never guessed", async () => {
     assert.equal(r2.status, 400);
     assert.match(r2.message, /unclear/);
     assert.equal((await serialOf(R)).status, "AVAILABLE");
+});
+
+// ============================================================
+// New-bill Replacement (SaleShowroomExchange) after a same-bill chain
+// ============================================================
+// A new sale that takes back one of our units (tradeInItems SHOWROOM_UNIT).
+const newBillReplacement = async (unit, credit, newUnit, price) => {
+    const tag = `rch-${RUN_ID}-${++tagSeq}`;
+    const r = await call(ctl.createSale, seed.admin1, { body: {
+        customerId: sid(seed.customer._id), saleDate: new Date().toISOString(), notes: tag, handledByUserId: sid(seed.admin1._id), selfie,
+        paymentDetails: price - credit > 0 ? [cash(price - credit)] : [],
+        items: [{ productId: sid(seed.laptop._id), isSerialized: true, productSerialId: sid(newUnit._id), serialNumber: newUnit.serialNumber, sellingPrice: price, discount: 0 }],
+        tradeInEnabled: true,
+        tradeInItems: [{ exchangeKind: "SHOWROOM_UNIT", productId: sid(seed.laptop._id), productName: "TEST MacBook RCH", isSerialized: true, serialNumber: unit.serialNumber, purchasePrice: credit, sellingPrice: credit + 5000, notes: "new-bill replacement test" }],
+    } });
+    return { r, sale: r.status === 201 ? await M.Sale.findOne({ notes: tag }).lean() : null };
+};
+const lookup = (unit) => call(ctl.lookupShowroom, seed.admin1, { params: { serialNumber: unit.serialNumber } });
+
+test("11. A -> B -> A, then A taken back on a new bill: the CURRENT A line (61,000) is used, not the original (60,000)", async () => {
+    const A = await buySerial(50000, 60000);
+    const B = await buySerial(52000, 63000);
+    const sale = await sell(A, 60000);
+    const x1 = await replaceOk("A->B", sale, A, B, 63000, { diff: 3000 });
+    const x2 = await replaceOk("B->A", sale, B, A, 61000, { diff: -2000 });
+
+    const found = await ok("lookup A", lookup(A));
+    assert.deepEqual([found.data.originalFinalAmount, found.data.originalSellingPrice, sid(found.data.originalSaleId)], [61000, 61000, sid(sale._id)], "lookup shows A's current price");
+
+    const movesBefore = await M.StockMovement.countDocuments({});
+    const N = await buySerial(55000, 70000);
+    const { r, sale: newSale } = await newBillReplacement(A, 58000, N, 70000);
+    assert.equal(r.status, 201, r.message);
+    const rec = await M.SaleShowroomExchange.findOne({ newSaleId: newSale._id }).lean();
+    assert.equal(sid(rec.originalSaleId), sid(sale._id));
+    assert.deepEqual([rec.originalSaleLine.finalAmount, rec.originalSaleLine.sellingPrice, rec.originalSaleLine.source, sid(rec.originalSaleLine.saleExchangeId)],
+        [61000, 61000, "SALE_EXCHANGE", sid(x2._id)], "the B->A replacement line, not the original sale line");
+    assert.equal(rec.originalSaleLine.purchasePrice, 50000, "A's own cost kept");
+    const a = await serialOf(A);
+    assert.deepEqual([a.status, a.saleId], ["AVAILABLE", null], "A back in stock");
+    assert.equal(await M.StockMovement.countDocuments({}) - movesBefore, 3, "purchase of N + new sale of N + A back in: one movement each, no duplicates");
+    assert.equal(await M.StockMovement.countDocuments({ serialId: A._id, referenceType: "SaleShowroomExchange" }), 1);
+    assert.deepEqual(await currentUnits(sale), [], "the first sale holds nothing now");
+    assert.equal((await replace(sale, A, await buySerial(50000, 60000), 60000)).status, 400, "A can't be replaced on the first bill any more");
+    assert.equal(sid(x1._id) !== sid(x2._id), true);
+});
+
+test("12. new bill after a longer chain (A -> B -> C): C's current line; B (replaced out) and A refused", async () => {
+    const A = await buySerial(50000, 60000);
+    const B = await buySerial(52000, 63000);
+    const C = await buySerial(48000, 58000);
+    const sale = await sell(A, 60000);
+    await replaceOk("A->B", sale, A, B, 63000, { diff: 3000 });
+    const x2 = await replaceOk("B->C", sale, B, C, 58000, { diff: -5000 });
+    for (const stale of [A, B]) {
+        const r = await lookup(stale);
+        assert.equal(r.status, 400, `${stale.serialNumber}: ${r.message}`);
+        assert.match(r.message, /already in stock/);
+    }
+    const N = await buySerial(55000, 70000);
+    const { r, sale: newSale } = await newBillReplacement(C, 50000, N, 70000);
+    assert.equal(r.status, 201, r.message);
+    const rec = await M.SaleShowroomExchange.findOne({ newSaleId: newSale._id }).lean();
+    assert.deepEqual([rec.originalSaleLine.finalAmount, rec.originalSaleLine.purchasePrice, sid(rec.originalSaleLine.saleExchangeId)], [58000, 48000, sid(x2._id)]);
+    const again = await newBillReplacement(C, 50000, await buySerial(55000, 70000), 70000);
+    assert.equal(again.r.status, 400, "a unit can't be taken back twice");
+});
+
+test("13. existing new-bill Replacement unchanged: a plain sale line is taken back at its own line", async () => {
+    const A = await buySerial(40000, 50000);
+    const sale = await sell(A, 50000, { discount: 2000 });
+    const found = await ok("lookup", lookup(A));
+    assert.deepEqual([found.data.originalFinalAmount, found.data.originalSellingPrice], [48000, 50000]);
+    const N = await buySerial(45000, 60000);
+    const { r, sale: newSale } = await newBillReplacement(A, 45000, N, 60000);
+    assert.equal(r.status, 201, r.message);
+    const rec = await M.SaleShowroomExchange.findOne({ newSaleId: newSale._id }).lean();
+    assert.deepEqual([rec.originalSaleLine.source, rec.originalSaleLine.saleExchangeId, rec.originalSaleLine.finalAmount, rec.originalSaleLine.discount], ["SALE_ITEM", null, 48000, 2000]);
+    assert.equal(sid(rec.originalSaleId), sid(sale._id));
+});
+
+test("14. new bill refuses an unclear history and changes nothing", async () => {
+    const A = await buySerial(50000, 60000);
+    const B = await buySerial(50000, 60000);
+    const C = await buySerial(50000, 60000);
+    const sale = await sell(A, 60000);
+    const x1 = await replaceOk("A->B", sale, A, B, 60000);
+    const x2 = await replaceOk("B->C", sale, B, C, 60000);
+    const same = new Date();
+    await makeLegacy(x1, { exchangedAt: same, createdAt: same });
+    await makeLegacy(x2, { exchangedAt: same, createdAt: same });
+    const look = await lookup(C);
+    assert.equal(look.status, 400);
+    assert.match(look.message, /unclear/);
+    const N = await buySerial(55000, 70000);
+    const before = { sales: await M.Sale.countDocuments({}), showroom: await M.SaleShowroomExchange.countDocuments({}), moves: await M.StockMovement.countDocuments({}) };
+    const { r } = await newBillReplacement(C, 50000, N, 70000);
+    assert.equal(r.status, 400, r.message);
+    assert.match(r.message, /unclear/);
+    assert.deepEqual({ sales: await M.Sale.countDocuments({}), showroom: await M.SaleShowroomExchange.countDocuments({}), moves: await M.StockMovement.countDocuments({}) }, before, "nothing written");
+    assert.deepEqual([(await serialOf(C)).status, (await serialOf(N)).status], ["SOLD", "AVAILABLE"]);
 });
