@@ -17,6 +17,7 @@ import { recordStockMovement } from "../../services/purchase/recordStockMovement
 import { getOrCreateGstConfig } from "../../services/gstConfig/getOrCreateGstConfig.js";
 import { successResponse, errorResponse } from "../../utils/responseHandler.js";
 import { canAccessSaleBranch, OTHER_BRANCH_SALE_MESSAGE } from "../../services/sale/saleBranchAccess.js";
+import { loadSaleUnitHistory, resolveCurrentUnit } from "../../services/sale/currentSaleUnits.js";
 import {
     saleSnapshotMargin,
     isSpecialPricingEligibleSerial,
@@ -113,28 +114,30 @@ export const createSaleExchangeController = async (req, res) => {
         }
 
         // ============================================================
-        // OLD ITEM - must be a real serialized line on this sale, and
-        // its unit must still genuinely be SOLD under this sale (this
-        // single check already rejects a unit that was already returned
-        // OR already exchanged, since both flip status away from SOLD
-        // and clear saleId - same eligibility check
-        // updateSale.controller.js/createSaleReturn.controller.js use).
+        // OLD ITEM - the unit the customer CURRENTLY holds on this sale:
+        // the sale's own line, or a unit an earlier replacement gave
+        // (A -> B -> C ...). services/sale/currentSaleUnits.js decides
+        // from the sale's full replacement/return history plus the unit's
+        // own status (SOLD on this sale) - never from "latest record"
+        // alone, and never by guessing: an unclear history is refused.
+        // oldLine is that unit's current line (sale line or the earlier
+        // replacement's newItem), so oldItem below carries the values the
+        // customer actually holds it at.
         // ============================================================
-        const oldLine = sale.items.find(
-            (it) => it.isSerialized && String(it.productSerialId) === String(oldProductSerialId)
-        );
-        if (!oldLine) {
-            throw buildValidationError("The selected item does not belong to this sale");
+        const oldSerial = await ProductSerial.findOne({ _id: oldProductSerialId }).session(session);
+        const unitHistory = await loadSaleUnitHistory(sale, session);
+        const current = resolveCurrentUnit(oldProductSerialId, unitHistory, oldSerial, sale._id);
+        if (current.ambiguous) {
+            throw buildValidationError(`This unit's replacement history on this sale is unclear (${current.ambiguous}), so it can't be replaced automatically. Please contact the Super Admin.`);
         }
-
-        const oldSerial = await ProductSerial.findOne({
-            _id: oldProductSerialId,
-            saleId: sale._id,
-            status: "SOLD",
-        }).session(session);
-        if (!oldSerial) {
-            throw buildValidationError(`Serial ${oldLine.serialNumber} has already been returned or replaced elsewhere and can't be replaced again.`);
+        if (!current.held) {
+            const known = unitHistory.saleItems.some((it) => it.isSerialized && String(it.productSerialId) === String(oldProductSerialId))
+                || unitHistory.exchanges.some((x) => String(x.newItem?.productSerialId) === String(oldProductSerialId));
+            throw buildValidationError(known
+                ? `Serial ${oldSerial?.serialNumber || ""} has already been returned or replaced and can't be replaced again.`
+                : "The selected item does not belong to this sale");
         }
+        const oldLine = current.line;
 
         // ============================================================
         // NEW ITEM - must be a real, available, serialized unit at this
@@ -325,6 +328,9 @@ export const createSaleExchangeController = async (req, res) => {
                         ...(newItemPricing ? { pricing: newItemPricing } : {}),
                         complimentary: newComplimentaryValue,
                     },
+                    // Chain links (services/sale/currentSaleUnits.js).
+                    previousExchangeId: current.exchangeId || null,
+                    originalProductSerialId: current.originalProductSerialId,
                     priceDifference,
                     settlementType,
                     settlementDetails: validatedSettlementDetails,
@@ -341,15 +347,26 @@ export const createSaleExchangeController = async (req, res) => {
         // (soft-linked to this Sale so a future Return against it works
         // normally, even though sale.items itself is never touched).
         // ============================================================
-        oldSerial.status = "AVAILABLE";
-        oldSerial.soldAt = null;
-        oldSerial.saleId = null;
-        await oldSerial.save({ session });
-
-        newSerial.status = "SOLD";
-        newSerial.soldAt = new Date();
-        newSerial.saleId = sale._id;
-        await newSerial.save({ session });
+        // Conditional updates: each succeeds only if the unit is STILL in
+        // the state checked above. A concurrent request that already moved
+        // either unit makes this one fail and roll back entirely (one
+        // transaction), so a unit can never be replaced twice.
+        const oldMoved = await ProductSerial.updateOne(
+            { _id: oldSerial._id, status: "SOLD", saleId: sale._id },
+            { $set: { status: "AVAILABLE", soldAt: null, saleId: null } },
+            { session }
+        );
+        if (oldMoved.modifiedCount !== 1) {
+            throw buildValidationError(`Serial ${oldSerial.serialNumber} was just changed by another action - please reload and try again.`);
+        }
+        const newMoved = await ProductSerial.updateOne(
+            { _id: newSerial._id, status: "AVAILABLE", currentBranchId: sale.branchId },
+            { $set: { status: "SOLD", soldAt: new Date(), saleId: sale._id } },
+            { session }
+        );
+        if (newMoved.modifiedCount !== 1) {
+            throw buildValidationError(`Serial ${newSerial.serialNumber} was just taken by another action - please pick another unit.`);
+        }
 
         await recordStockMovement({
             type: "RETURN",
@@ -359,7 +376,9 @@ export const createSaleExchangeController = async (req, res) => {
             quantityDelta: 1,
             unitCost: oldSerial.purchasePrice,
             gstApplicable: oldSerial.gstApplicable,
-            gstPercent: oldLine.purchaseGstPercent || 0,
+            // Sale line: as before. A replacement unit has no line field for
+            // it - same source the SALE movement below uses (the serial).
+            gstPercent: current.source === "SALE_LINE" ? (oldLine.purchaseGstPercent || 0) : (oldSerial.purchaseGstPercent || 0),
             referenceType: "SaleExchange",
             referenceId: exchangeDoc._id,
             performedBy: user._id,
@@ -414,6 +433,14 @@ export const createSaleExchangeController = async (req, res) => {
         console.error("Create Sale Exchange Error:", error);
         if (error.isValidation) {
             return errorResponse(res, error.message, error.statusCode || 400);
+        }
+        // Another request changed the same unit / replacement at the same
+        // moment (transaction write conflict, or the one-replacement-per-
+        // previous-replacement unique index). Nothing was saved.
+        const conflict = error?.code === 112 || error?.code === 11000
+            || (typeof error?.hasErrorLabel === "function" && error.hasErrorLabel("TransientTransactionError"));
+        if (conflict) {
+            return errorResponse(res, "This unit was just changed by another action - nothing was saved. Please reload and try again.", 409);
         }
         return errorResponse(res, error.message || "Failed to process replacement", 500);
     }
