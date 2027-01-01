@@ -259,6 +259,25 @@ const saleExchangeSchema = new mongoose.Schema(
       required: true,
     },
 
+    // REPLACEMENT CHAIN (A -> B -> C on the same bill) - set on every
+    // replacement made since these fields existed; absent on older ones
+    // (services/sale/currentSaleUnits.js orders those by time instead).
+    //   previousExchangeId       the replacement that gave the customer
+    //                            oldItem (null = oldItem was the sale's own
+    //                            line)
+    //   originalProductSerialId  the sale line unit the chain started from
+    // Never changed after creation; older records are never back-filled.
+    previousExchangeId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "SaleExchange",
+      default: undefined,
+    },
+    originalProductSerialId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ProductSerial",
+      default: undefined,
+    },
+
     // newItem.finalAmount - oldItem.finalAmount, server-computed - never
     // trusted from the client. finalAmount already nets out each side's
     // own discount, so this is an apples-to-apples comparison, not a
@@ -344,6 +363,16 @@ const saleExchangeSchema = new mongoose.Schema(
 saleExchangeSchema.index({ isDeleted: 1, saleId: 1 });
 saleExchangeSchema.index({ isDeleted: 1, branchId: 1, createdAt: -1 });
 saleExchangeSchema.index({ isDeleted: 1, processStatus: 1 });
+// One replacement can be taken back by at most ONE later replacement (the
+// unit it gave can only be replaced once) - partial, so older records
+// without the field, and chain starts (previousExchangeId null), are not
+// indexed. Second line of defence behind the controller's conditional
+// stock updates (createSaleExchange.controller.js).
+export const PREVIOUS_EXCHANGE_INDEX_NAME = "unique_previousExchangeId";
+saleExchangeSchema.index(
+  { previousExchangeId: 1 },
+  { unique: true, partialFilterExpression: { previousExchangeId: { $type: "objectId" } }, name: PREVIOUS_EXCHANGE_INDEX_NAME }
+);
 
 const SaleExchange = mongoose.model("SaleExchange", saleExchangeSchema);
 

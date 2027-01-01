@@ -22,7 +22,8 @@
     "test:complimentary-given": "node --test tests/saleComplimentaryGivenFilter.regression.mjs",
     "test:complimentary-not-given": "node --test tests/saleComplimentaryNotGivenFilter.regression.mjs",
     "test:inventory-macbook-filter": "node --test tests/inventoryMacbookFilter.regression.mjs",
-    "test:invoice-terms": "node --test tests/invoiceTerms.regression.mjs"
+    "test:invoice-terms": "node --test tests/invoiceTerms.regression.mjs",
+    "test:sale-replacement-chain": "node --test tests/saleReplacementChain.regression.mjs"
   },
   "keywords": [],
   "author": "",
